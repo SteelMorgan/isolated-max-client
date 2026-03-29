@@ -1,0 +1,78 @@
+#cloud-config
+
+autoinstall:
+  version: 1
+  interactive-sections: []
+  locale: ru_RU.UTF-8
+  keyboard:
+    layout: us
+    variant: ""
+
+  identity:
+    hostname: __HOSTNAME__
+    username: max
+    # Console login password: max (for debugging; SSH is key-only)
+    password: "$6$maxbox$.doyP42BO.9spnEYQXi9p1OCFkFdK6pXG5F8nm54Nq.PpGKCweEvdMxdeQlaJKiMbOCzwteVatueGKfNsX1T4/"
+
+  ssh:
+    install-server: true
+    allow-pw: true
+    authorized-keys:
+      - __SSH_PUBLIC_KEY__
+
+  storage:
+    layout:
+      name: direct
+
+  network:
+    version: 2
+    renderer: networkd
+    ethernets:
+      lan0:
+        match:
+          macaddress: __MAC_LAN__
+        dhcp4: true
+      mgmt0:
+        match:
+          macaddress: __MAC_MGMT__
+        dhcp4: false
+        addresses:
+          - __MGMT_IP__/__MGMT_PREFIX__
+
+  refresh-installer:
+    update: false
+
+  shutdown: poweroff
+
+  packages:
+    - openssh-server
+    - sudo
+    - ca-certificates
+    - curl
+    - ufw
+
+  late-commands:
+    - curtin in-target --target=/target -- bash -lc "systemctl enable --now ssh || true"
+    - |
+      curtin in-target --target=/target -- bash -lc '
+      set -euo pipefail
+      cat > /etc/sudoers.d/90-max-nopasswd <<EOF
+      max ALL=(ALL) NOPASSWD:ALL
+      EOF
+      chmod 0440 /etc/sudoers.d/90-max-nopasswd
+      '
+    - |
+      curtin in-target --target=/target -- bash -lc '
+      set -euo pipefail
+      cat > /etc/sysctl.d/99-disable-ipv6.conf <<EOF
+      net.ipv6.conf.all.disable_ipv6=1
+      net.ipv6.conf.default.disable_ipv6=1
+      EOF
+      sysctl --system >/dev/null || true
+      '
+    # UFW is NOT enabled in the seed — the VM is isolated by Hyper-V,
+    # and Layer 3 provisioning sets up nftables via max-box.service.
+    # Enabling UFW in curtin chroot creates broken iptables/nftables state.
+    - mkdir -p /target/root/max-installer
+    - cp -a /cdrom/max-installer/. /target/root/max-installer/
+    - curtin in-target --target=/target -- bash -lc "chmod +x /root/max-installer/postinstall.sh /root/max-installer/max-firstboot.sh && /root/max-installer/postinstall.sh"

@@ -1,0 +1,14 @@
+[Unit]
+Description=Isolated MAX desktop session
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/max-box/max-box.env
+ExecStart=/usr/local/lib/max-box/start-max-box.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

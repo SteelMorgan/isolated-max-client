@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAX Network Modes"
+  short_description: "Learn and enforce network policy for MAX"
+  default_prompt: "Use $max-network-modes to define or review learn and enforce network rules for this MAX VM project."

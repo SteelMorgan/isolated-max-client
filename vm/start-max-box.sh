@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ENV_FILE="/etc/max-box/max-box.env"
+if [[ -f "$ENV_FILE" ]]; then
+    # shellcheck disable=SC1091
+    source "$ENV_FILE"
+fi
+
+MAX_USER="${MAX_USER:-max}"
+MAX_HOME="${MAX_HOME:-/home/max}"
+MAX_HOSTNAME="${MAX_HOSTNAME:-max-box}"
+NETWORK_MODE="${NETWORK_MODE:-learn}"
+XPRA_PORT="${XPRA_PORT:-14500}"
+XPRA_BIND_ADDRESS="${XPRA_BIND_ADDRESS:-0.0.0.0}"
+XPRA_PASSWORD="${XPRA_PASSWORD:-}"
+XPRA_START_DESKTOP="${XPRA_START_DESKTOP:-/usr/bin/openbox}"
+MAX_ALLOW_HOSTS="${MAX_ALLOW_HOSTS:-download.max.ru,max.ru,web.max.ru,platform-api.max.ru,botapi.max.ru}"
+MAX_ALLOW_IPS="${MAX_ALLOW_IPS:-}"
+ALLOW_DNS="${ALLOW_DNS:-1}"
+ALLOW_HTTP="${ALLOW_HTTP:-0}"
+ALLOW_HTTPS="${ALLOW_HTTPS:-1}"
+ALLOW_UDP_443="${ALLOW_UDP_443:-0}"
+MAX_LOG_DIR="${MAX_LOG_DIR:-/var/log/max-box}"
+LANG="${LANG:-C.UTF-8}"
+LC_ALL="${LC_ALL:-C.UTF-8}"
+TZ="${TZ:-UTC}"
+HTTP_PROXY="${HTTP_PROXY:-}"
+HTTPS_PROXY="${HTTPS_PROXY:-}"
+NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
+
+find_max_command() {
+    if command -v max >/dev/null 2>&1; then
+        command -v max
+        return 0
+    fi
+
+    if [[ -f /usr/share/applications/max.desktop ]]; then
+        sed -n 's/^Exec=//p' /usr/share/applications/max.desktop | head -n 1 | sed 's/ *%[fFuUdDnNickvm]//g'
+        return 0
+    fi
+
+    find /opt /usr -maxdepth 4 -type f \( -name 'max' -o -name 'MAX' -o -name 'max-desktop' \) 2>/dev/null | head -n 1
+}
+
+csv_to_lines() {
+    local raw="$1"
+    raw="${raw//,/ }"
+    read -r -a items <<<"$raw"
+    printf '%s\n' "${items[@]}"
+}
+
+resolve_ipv4_list() {
+    local item
+    for item in "$@"; do
+        [[ -z "$item" ]] && continue
+        if [[ "$item" == *'*'* ]]; then
+            echo "Wildcards are not supported: $item" >&2
+            exit 1
+        fi
+        if [[ "$item" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf '%s\n' "$item"
+            continue
+        fi
+        getent ahostsv4 "$item" | awk '{print $1}' || true
+    done | awk 'NF' | sort -u
+}
+
+build_rules_file() {
+    local rules_file="$1"
+    local host_line="$2"
+    local dns_line="$3"
+    local output_policy
+
+    case "$NETWORK_MODE" in
+        learn)
+            output_policy="accept"
+            ;;
+        enforce)
+            output_policy="drop"
+            ;;
+        *)
+            echo "Unsupported NETWORK_MODE: $NETWORK_MODE" >&2
+            exit 1
+            ;;
+    esac
+
+    cat >"$rules_file" <<EOF
+flush ruleset
+table inet maxbox {
+    chain input {
+        type filter hook input priority 0;
+        policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        tcp dport 22 accept
+        tcp dport ${XPRA_PORT} accept
+        icmp type echo-request accept
+    }
+
+    chain output {
+        type filter hook output priority 0;
+        policy ${output_policy};
+        oif "lo" accept
+        ct state established,related accept
+EOF
+
+    if [[ -n "$dns_line" ]]; then
+        cat >>"$rules_file" <<EOF
+        ip daddr { ${dns_line} } udp dport 53 accept
+        ip daddr { ${dns_line} } tcp dport 53 accept
+EOF
+    fi
+
+    if [[ "$ALLOW_HTTPS" == "1" ]]; then
+        cat >>"$rules_file" <<EOF
+        ip daddr { ${host_line} } tcp dport 443 accept
+EOF
+    fi
+
+    if [[ "$ALLOW_HTTP" == "1" ]]; then
+        cat >>"$rules_file" <<EOF
+        ip daddr { ${host_line} } tcp dport 80 accept
+EOF
+    fi
+
+    if [[ "$ALLOW_UDP_443" == "1" ]]; then
+        cat >>"$rules_file" <<EOF
+        ip daddr { ${host_line} } udp dport 443 accept
+EOF
+    fi
+
+    if [[ "$NETWORK_MODE" == "learn" ]]; then
+        cat >>"$rules_file" <<'EOF'
+        ct state new log prefix "maxbox-out " flags all counter accept
+EOF
+    fi
+
+    cat >>"$rules_file" <<'EOF'
+    }
+}
+EOF
+}
+
+setup_firewall() {
+    local -a host_items ip_items dns_servers allowed_ips
+    local host_line dns_line rules_file
+
+    mapfile -t host_items < <(csv_to_lines "$MAX_ALLOW_HOSTS")
+    mapfile -t ip_items < <(csv_to_lines "$MAX_ALLOW_IPS")
+    mapfile -t dns_servers < <(awk '/^nameserver / {print $2}' /etc/resolv.conf | awk '/^[0-9.]+$/')
+    mapfile -t allowed_ips < <(resolve_ipv4_list "${host_items[@]}" "${ip_items[@]}")
+
+    if [[ "${#allowed_ips[@]}" -eq 0 ]]; then
+        echo "No egress destinations resolved. Check MAX_ALLOW_HOSTS / MAX_ALLOW_IPS." >&2
+        exit 1
+    fi
+
+    host_line="$(printf '%s, ' "${allowed_ips[@]}")"
+    host_line="${host_line%, }"
+
+    dns_line=""
+    if [[ "$ALLOW_DNS" == "1" && "${#dns_servers[@]}" -gt 0 ]]; then
+        dns_line="$(printf '%s, ' "${dns_servers[@]}")"
+        dns_line="${dns_line%, }"
+    fi
+
+    rules_file="$(mktemp)"
+    build_rules_file "$rules_file" "$host_line" "$dns_line"
+    nft -c -f "$rules_file"
+    nft -f "$rules_file"
+    rm -f "$rules_file"
+}
+
+prepare_user() {
+    mkdir -p "$MAX_HOME"
+    chown -R "${MAX_USER}:${MAX_USER}" "$MAX_HOME"
+    install -d -m 0750 -o root -g root "$MAX_LOG_DIR"
+
+    install -d -m 0700 -o "$MAX_USER" -g "$MAX_USER" "$MAX_HOME/.xpra"
+    if [[ -z "$XPRA_PASSWORD" || "$XPRA_PASSWORD" == "change-me-before-start" ]]; then
+        echo "XPRA_PASSWORD must be set to a non-default secret before start." >&2
+        exit 1
+    fi
+    install -m 0600 -o "$MAX_USER" -g "$MAX_USER" /dev/null "$MAX_HOME/.xpra/passwd"
+    printf '%s\n' "$XPRA_PASSWORD" > "$MAX_HOME/.xpra/passwd"
+}
+
+main() {
+    local app_cmd bind_target
+
+    hostnamectl set-hostname "$MAX_HOSTNAME"
+    export LANG LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY
+
+    prepare_user
+    setup_firewall
+
+    app_cmd="$(find_max_command)"
+    if [[ -z "$app_cmd" ]]; then
+        echo "Unable to find MAX executable." >&2
+        exit 1
+    fi
+
+    # MAX bundles Qt6 and other libs in lib64/ next to bin/
+    max_real="$(readlink -f "$app_cmd")"
+    max_lib_dir="$(dirname "$(dirname "$max_real")")/lib64"
+
+    bind_target="${XPRA_BIND_ADDRESS}:${XPRA_PORT}"
+
+    # MAX requires D-Bus Secret Service (libsecret).
+    # xpra creates its own D-Bus session for child processes, so we must
+    # start gnome-keyring-daemon INSIDE xpra's session via --start.
+    # A helper script unlocks the keyring with an empty password.
+    local uid
+    uid="$(id -u "$MAX_USER")"
+    local xdg_runtime="/run/user/${uid}"
+    mkdir -p "$xdg_runtime"
+    chown "$MAX_USER:$MAX_USER" "$xdg_runtime"
+    chmod 700 "$xdg_runtime"
+
+    local keyring_helper="${MAX_HOME}/.xpra/unlock-keyring.sh"
+    cat > "$keyring_helper" <<'KREOF'
+#!/bin/sh
+echo "" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null
+KREOF
+    chmod +x "$keyring_helper"
+    chown "$MAX_USER:$MAX_USER" "$keyring_helper"
+
+    exec runuser -u "$MAX_USER" -- env \
+        HOME="$MAX_HOME" \
+        XDG_CONFIG_HOME="$MAX_HOME/.config" \
+        XDG_CACHE_HOME="$MAX_HOME/.cache" \
+        XDG_DATA_HOME="$MAX_HOME/.local/share" \
+        XDG_RUNTIME_DIR="$xdg_runtime" \
+        LD_LIBRARY_PATH="$max_lib_dir" \
+        LANG="$LANG" \
+        LC_ALL="$LC_ALL" \
+        TZ="$TZ" \
+        HTTP_PROXY="$HTTP_PROXY" \
+        HTTPS_PROXY="$HTTPS_PROXY" \
+        NO_PROXY="$NO_PROXY" \
+        xpra start-desktop :100 \
+            --daemon=no \
+            --bind-tcp="${bind_target}" \
+            --tcp-auth="file:filename=${MAX_HOME}/.xpra/passwd" \
+            --resize-display=1920x1080 \
+            --html=off \
+            --exit-with-children=yes \
+            --pulseaudio=no \
+            --notifications=no \
+            --bell=no \
+            --printing=no \
+            --file-transfer=no \
+            --open-files=no \
+            --open-url=no \
+            --webcam=no \
+            --speaker=off \
+            --microphone=off \
+            --clipboard=no \
+            --mdns=no \
+            --start="${keyring_helper}" \
+            --start="${XPRA_START_DESKTOP}" \
+            --start-child="$app_cmd"
+}
+
+main "$@"
