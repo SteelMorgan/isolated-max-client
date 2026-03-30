@@ -17,13 +17,28 @@ MAX работает в Ubuntu, а его окно передается обра
 - [Xpra для Windows](https://xpra.org/) (клиент для подключения к MAX)
 - Репозиторий [ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) рядом с этим проектом
 
+### Подготовка
+
+Этот проект использует отдельный репозиторий
+[ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) для сборки базового
+образа Ubuntu. Его нужно клонировать **рядом** с этим проектом:
+
+```
+Мои проекты/
+  self-max-client/              ← этот репо
+  ubuntu-server-ssh-seed/       ← seed-репо (клонировать сюда)
+```
+
+Если seed-репо находится в другом месте, укажите путь через
+переменную окружения `SEED_REPO_PATH`.
+
 ### Сборка и установка
 
 ```powershell
 # 0. Проверьте имя сетевого адаптера
 Get-NetAdapter -Physical
 
-# 1. Соберите базовый образ (один раз, ~15 минут)
+# 1. Соберите базовый образ (один раз, ~15 минут, требует Docker)
 .\build-base-image.bat
 
 # 2. Установите VM с MAX (создаст VM, настроит, установит MAX)
@@ -53,17 +68,6 @@ Get-NetAdapter -Physical
 ```powershell
 .\install-max.bat -SwitchName "MyExtSwitch" -MgmtSwitchName "MyMgmtSwitch"
 ```
-
-## Зависимость: ubuntu-server-ssh-seed
-
-Проект использует отдельный репозиторий
-[ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) для инфраструктуры VM:
-- Сборка базового образа Ubuntu 24.04 (ISO-ремастеринг + unattended install)
-- PowerShell-утилиты (SSH, Hyper-V, крипто)
-- Функция `New-SeedVm` (создание VM, конфиг-диск, ожидание SSH)
-
-Seed-репо должен быть клонирован рядом с этим проектом, или укажите
-переменную окружения `SEED_REPO_PATH`.
 
 ## Архитектура: три слоя
 

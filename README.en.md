@@ -17,13 +17,26 @@ network, clipboard, or devices.
 - [Xpra for Windows](https://xpra.org/)
 - [ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) repo cloned next to this project
 
+### Setup
+
+This project depends on the [ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed)
+repo for building the base Ubuntu image. Clone it **next to** this project:
+
+```
+My Projects/
+  self-max-client/              ← this repo
+  ubuntu-server-ssh-seed/       ← seed repo (clone here)
+```
+
+If the seed repo is elsewhere, set the `SEED_REPO_PATH` environment variable.
+
 ### Build and Install
 
 ```powershell
 # 0. Check your network adapter name
 Get-NetAdapter -Physical
 
-# 1. Build the base image (one-time, ~15 minutes)
+# 1. Build the base image (one-time, ~15 minutes, requires Docker)
 .\build-base-image.bat
 
 # 2. Install VM with MAX
