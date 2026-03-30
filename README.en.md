@@ -81,6 +81,12 @@ Details: [docs/architecture.md](docs/architecture.md)
 Current allowlist: VK infrastructure subnets covering MAX backend, CDN,
 and push services. See [docs/network-traffic-report.md](docs/network-traffic-report.md).
 
+**DNS in enforce mode:** outbound default-deny blocks DNS too, creating a
+chicken-and-egg problem. The solution (in `start-max-box.sh`): on startup,
+the service waits for `systemd-resolved` to learn the upstream DNS servers,
+then adds them to nftables before applying the deny policy. Provider/router
+DNS servers are whitelisted automatically — no manual configuration needed.
+
 ## Supported Features (v1)
 
 Works: login, text messages, images, files, voice message playback, clipboard VM-to-host.
