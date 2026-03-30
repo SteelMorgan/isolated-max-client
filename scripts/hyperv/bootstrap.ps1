@@ -266,19 +266,12 @@ $ProjectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $StatePath = Join-Path $ProjectRoot $StateDir
 $SecretsPath = Join-Path $ProjectRoot $SecretsDir
 
-# Resolve base image: explicit param > consumer artifacts > seed artifacts
+# Resolve base image: explicit param > seed artifacts
 if ($BaseImagePath) {
     $BaseImageFullPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $BaseImagePath))
 } else {
-    $consumerImage = Join-Path $ProjectRoot 'artifacts\max-ubuntu-base.vhdx'
     $seedImage = Join-Path (Get-SeedRepoPath) 'artifacts\seed-ubuntu-base.vhdx'
-    if (Test-Path $consumerImage) {
-        $BaseImageFullPath = $consumerImage
-    } elseif (Test-Path $seedImage) {
-        $BaseImageFullPath = $seedImage
-    } else {
-        $BaseImageFullPath = $seedImage
-    }
+    $BaseImageFullPath = $seedImage
 }
 
 $GeneratedPath = Join-Path $PSScriptRoot 'generated'
