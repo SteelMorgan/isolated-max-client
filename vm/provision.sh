@@ -45,6 +45,8 @@ apt-get install -y --no-install-recommends \
     gnupg \
     libasound2t64 \
     libegl1 \
+    gir1.2-gstreamer-1.0 \
+    gstreamer1.0-pulseaudio \
     libpipewire-0.3-0t64 \
     libopengl0 \
     libpulse0 \
@@ -63,11 +65,13 @@ apt-get install -y --no-install-recommends \
     nftables \
     openbox \
     openssh-server \
+    pulseaudio \
     python3-lz4 \
     xclip \
     tzdata \
     xauth \
     xpra=6.4.3-r0-1 \
+    xpra-audio=6.4.3-r0-1 \
     xpra-x11=6.4.3-r0-1 \
     max
 
@@ -160,6 +164,13 @@ systemctl restart ssh
 # Disable xpra's built-in server/proxy — it grabs port 14500 before max-box.service
 systemctl disable --now xpra-server.service xpra-server.socket 2>/dev/null || true
 systemctl mask xpra-server.service xpra-server.socket
+
+# Mask systemd user PulseAudio — xpra manages its own PA instance for audio forwarding.
+# The system PA conflicts (steals the socket) and breaks xpra's audio pipeline.
+install -d -m 0755 /home/seed/.config/systemd/user
+ln -sf /dev/null /home/seed/.config/systemd/user/pulseaudio.service
+ln -sf /dev/null /home/seed/.config/systemd/user/pulseaudio.socket
+chown -R seed:seed /home/seed/.config/systemd
 
 systemctl daemon-reload
 systemctl enable max-box.service
