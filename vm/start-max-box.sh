@@ -218,13 +218,20 @@ main() {
     chown "$MAX_USER:$MAX_USER" "$xdg_runtime"
     chmod 700 "$xdg_runtime"
 
-    local keyring_helper="${MAX_HOME}/.xpra/unlock-keyring.sh"
-    cat > "$keyring_helper" <<'KREOF'
+    # Ensure keyring directory exists; unlock with empty password on every start.
+    # On first run this creates a new keyring; on subsequent runs it unlocks the existing one.
+    install -d -m 0700 -o "$MAX_USER" -g "$MAX_USER" "${MAX_HOME}/.local/share/keyrings"
+
+    # Wrapper script: unlock keyring THEN start MAX (sequential, not parallel).
+    local max_wrapper="${MAX_HOME}/.xpra/start-max-with-keyring.sh"
+    cat > "$max_wrapper" <<WREOF
 #!/bin/sh
 echo "" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null
-KREOF
-    chmod +x "$keyring_helper"
-    chown "$MAX_USER:$MAX_USER" "$keyring_helper"
+sleep 2
+exec ${app_cmd}
+WREOF
+    chmod +x "$max_wrapper"
+    chown "$MAX_USER:$MAX_USER" "$max_wrapper"
 
     exec runuser -u "$MAX_USER" -- env \
         HOME="$MAX_HOME" \
@@ -243,7 +250,7 @@ KREOF
             --daemon=no \
             --bind-tcp="${bind_target}" \
             --tcp-auth="file:filename=${MAX_HOME}/.xpra/passwd" \
-            --resize-display=1920x1080 \
+            --resize-display=1024x768 \
             --html=off \
             --exit-with-children=yes \
             --pulseaudio=no \
@@ -256,11 +263,11 @@ KREOF
             --webcam=no \
             --speaker=off \
             --microphone=off \
-            --clipboard=no \
+            --clipboard=yes \
+            --clipboard-direction=to-client \
             --mdns=no \
-            --start="${keyring_helper}" \
             --start="${XPRA_START_DESKTOP}" \
-            --start-child="$app_cmd"
+            --start-child="${max_wrapper}"
 }
 
 main "$@"

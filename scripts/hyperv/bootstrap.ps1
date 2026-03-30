@@ -344,7 +344,10 @@ function New-MaxShortcut([string]$ProjectRoot, [string]$ConnectionFilePath) {
         throw 'Xpra client not found. Cannot create shortcut.'
     }
 
-    $target = $xpra
+    # Prefer xpra.exe (GUI, no console window) over xpra_cmd.exe (console)
+    $xpraDir = Split-Path $xpra
+    $xpraGui = Join-Path $xpraDir 'xpra.exe'
+    $target = if (Test-Path $xpraGui) { $xpraGui } else { $xpra }
     $pwdFile = [System.IO.Path]::GetFullPath($conn.xpra_password_file)
     $args = "attach tcp://$($conn.vm_ip):$($conn.xpra_port)/ --password-file=`"$pwdFile`""
 

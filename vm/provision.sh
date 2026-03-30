@@ -87,6 +87,21 @@ install -d -m 0750 /var/log/max-box
 install -m 0755 "${SCRIPT_DIR}/start-max-box.sh" /usr/local/lib/max-box/start-max-box.sh
 install -m 0644 "${SCRIPT_DIR}/max-box.service" /etc/systemd/system/max-box.service
 
+# Openbox config: maximize all windows without decorations so MAX fills the xpra desktop
+install -d -m 0755 -o max -g max /home/max/.config/openbox
+cat > /home/max/.config/openbox/rc.xml <<'OBEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <applications>
+    <application class="*" type="normal">
+      <maximized>yes</maximized>
+      <decor>no</decor>
+    </application>
+  </applications>
+</openbox_config>
+OBEOF
+chown max:max /home/max/.config/openbox/rc.xml
+
 if [[ ! -f /etc/max-box/max-box.env ]]; then
     install -m 0600 "${SCRIPT_DIR}/max-box.env.example" /etc/max-box/max-box.env
 fi
