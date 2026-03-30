@@ -12,16 +12,17 @@ The user sees the app window on Windows through `xpra`.
 
 ### Layer 1: Seed Image (Golden Disk)
 
-A universal Ubuntu 24.04 base image (`artifacts/max-ubuntu-base.vhdx`) that contains
-only the OS and the first-boot mechanism. No application software, no user keys,
-no machine-specific config.
+Built by the **seed repo** (`ubuntu-server-ssh-seed`). The consumer's
+`build-base-image.bat` delegates to the seed's builder with `-AdminUser max`.
 
-Built once by `build-base-image.bat`. Can be reused for any number of VMs.
+A universal Ubuntu 24.04 base image that contains only the OS and
+the first-boot mechanism. No application software, no user keys,
+no machine-specific config.
 
 **What the seed contains:**
 - Ubuntu Server 24.04 (minimal)
 - openssh-server, sudo, ca-certificates, curl
-- `max-firstboot.service` + `max-firstboot.sh` — one-shot systemd service
+- `seed-firstboot.service` + `seed-firstboot.sh` — one-shot systemd service
 - SSH hardening (key-only, no root, no forwarding)
 - Generic DHCP network config as fallback
 - systemd-networkd with MAC-based interface matching
@@ -33,33 +34,33 @@ Built once by `build-base-image.bat`. Can be reused for any number of VMs.
 - Machine-specific hostname or network config
 - xpra, openbox, nftables, or runtime dependencies
 
-**How the seed is built:**
-1. `build-base-image.ps1` downloads the official Ubuntu 24.04 live-server ISO
-2. Docker repackages it with autoinstall config (`scripts/cloud-init/autoinstall-user-data.yaml`)
-   and postinstall files (`image-builder/max-debian-base/files/`)
+**How the seed is built** (in the seed repo):
+1. Downloads the official Ubuntu 24.04 live-server ISO
+2. Docker repackages it with autoinstall config and postinstall files
 3. A temporary Hyper-V VM boots from the patched ISO — Ubuntu installs unattended
-4. `postinstall.sh` runs during installation: installs firstboot service, hardens SSH,
+4. `postinstall.sh` runs during installation: installs firstboot, hardens SSH,
    clears machine-specific state (machine-id, SSH host keys) for cloning
-5. The VM shuts down, the resulting VHDX is saved as `artifacts/max-ubuntu-base.vhdx`
+5. The VM shuts down, the resulting VHDX is saved as `seed-ubuntu-base.vhdx`
 
-### Layer 2: Per-VM Config (MAXCFG Disk)
+### Layer 2: Per-VM Config (SEEDCFG Disk)
 
-A small 64MB FAT32 VHDX (`max-box-config.vhdx`) with machine-specific data.
-Created by `bootstrap.ps1` during installation. Attached to the VM as a second disk.
+A small 64MB FAT32 VHDX with machine-specific data, created by `New-SeedVm`
+(from seed repo) during installation. Attached to the VM as a second disk.
 
 **Contents:**
 | File | Purpose |
 |------|---------|
-| `firstboot.env` | Hostname, admin user, network mode, mgmt IP/MAC |
+| `firstboot.env` | SEED_HOSTNAME, SEED_ADMIN_USER, SEED_MGMT_IP/PREFIX/MAC |
 | `authorized_keys` | SSH public key for the admin user |
-| `xpra-password.txt` | Password for xpra authentication |
+| `xpra-password.txt` | Password for xpra authentication (consumer extra file) |
 
-On first boot, `max-firstboot.service` reads MAXCFG and applies the config:
+On first boot, `seed-firstboot.service` reads SEEDCFG and applies the config:
 - Sets hostname
 - Creates/configures admin user with SSH key
 - Generates systemd-networkd configs (mgmt static IP by MAC, LAN DHCP)
+- Copies extra files (like xpra-password.txt) to `/etc/seed-config/`
 - Generates SSH host keys
-- Marks completion in `/var/lib/max-firstboot.done`
+- Marks completion in `/var/lib/seed-firstboot.done`
 
 ### Layer 3: Application Software (SSH Provisioning)
 
@@ -102,7 +103,7 @@ Windows Host                         Hyper-V VM (max-box)
 - **Management** (internal) — always reachable, static IPs, used for SSH and xpra
 - **LAN** (external) — internet access for the VM via DHCP
 - Deterministic MAC addresses computed from VM name + switch name via SHA256
-- Interfaces matched by MAC in both autoinstall and systemd-networkd
+- Interfaces matched by MAC in systemd-networkd
 
 ## Network Modes
 

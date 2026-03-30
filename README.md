@@ -15,6 +15,7 @@ MAX работает в Ubuntu, а его окно передается обра
 - Docker Desktop (нужен только для сборки образа)
 - Физический сетевой адаптер (Ethernet или WiFi)
 - [Xpra для Windows](https://xpra.org/) (клиент для подключения к MAX)
+- Репозиторий [ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) рядом с этим проектом
 
 ### Сборка и установка
 
@@ -28,8 +29,7 @@ Get-NetAdapter -Physical
 # 2. Установите VM с MAX (создаст VM, настроит, установит MAX)
 .\install-max.bat
 
-# 3. Запустите MAX (или используйте ярлык на рабочем столе)
-powershell -File scripts\hyperv\launch-max.ps1
+# 3. Запустите VM в Hyper-V Manager, затем откройте MAX через ярлык на рабочем столе
 ```
 
 После установки на рабочем столе появится ярлык MAX — просто двойной клик.
@@ -51,25 +51,36 @@ powershell -File scripts\hyperv\launch-max.ps1
 
 Если у вас другие switch-имена или NIC:
 ```powershell
-powershell -File scripts\hyperv\build-base-image.ps1 `
-    -NetAdapterName "Ethernet" `
-    -SwitchName "MyExtSwitch" `
-    -MgmtSwitchName "MyMgmtSwitch"
+.\install-max.bat -SwitchName "MyExtSwitch" -MgmtSwitchName "MyMgmtSwitch"
 ```
+
+## Зависимость: ubuntu-server-ssh-seed
+
+Проект использует отдельный репозиторий
+[ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) для инфраструктуры VM:
+- Сборка базового образа Ubuntu 24.04 (ISO-ремастеринг + unattended install)
+- PowerShell-утилиты (SSH, Hyper-V, крипто)
+- Функция `New-SeedVm` (создание VM, конфиг-диск, ожидание SSH)
+
+Seed-репо должен быть клонирован рядом с этим проектом, или укажите
+переменную окружения `SEED_REPO_PATH`.
 
 ## Архитектура: три слоя
 
 ### Слой 1: Базовый образ (Seed Image)
 
-Универсальный Ubuntu 24.04 образ. Содержит только ОС и механизм первого запуска.
-Никакого прикладного ПО, ключей или секретов. Собирается один раз через
-`build-base-image.bat`, переиспользуется для любого количества VM.
+Собирается **seed-репо** (`ubuntu-server-ssh-seed/build-base-image.bat`).
+Consumer's `build-base-image.bat` делегирует вызов в seed с `-AdminUser max`.
 
-### Слой 2: Конфигурация VM (MAXCFG диск)
+Универсальный Ubuntu 24.04 образ. Содержит только ОС и механизм первого запуска.
+Никакого прикладного ПО, ключей или секретов.
+
+### Слой 2: Конфигурация VM (SEEDCFG диск)
 
 64MB FAT32 диск с hostname, SSH-ключом и паролем xpra.
-Создается `bootstrap.ps1` при установке. На первом запуске
-systemd-сервис `max-firstboot` применяет настройки.
+Создается `New-SeedVm` при установке. На первом запуске
+systemd-сервис `seed-firstboot` применяет настройки.
+Дополнительные файлы (xpra-password.txt) копируются в `/etc/seed-config/`.
 
 ### Слой 3: Прикладное ПО (SSH-провижининг)
 
@@ -129,6 +140,7 @@ MAX не имеет доступа к:
 |------|--------|
 | MAX работает в VM, не на хосте | Да |
 | SSH: только ключи, без пароля, без root | Да |
+| SSH/xpra: привязаны к mgmt-подсети (192.168.251.0/24) | Да |
 | Пароль xpra обязателен | Да |
 | Буфер обмена: только VM → хост | Да |
 | Буфер обмена: хост → VM | Заблокирован |
@@ -158,13 +170,12 @@ MAX не имеет доступа к:
 ## Структура проекта
 
 ```
-scripts/hyperv/    Windows PowerShell (сборка, установка, запуск)
-scripts/iso/       Docker-ремастеринг ISO
-scripts/cloud-init/ Шаблон autoinstall для Ubuntu
+scripts/hyperv/    Windows PowerShell (установка, bootstrap)
 vm/                Гостевые скрипты (провижининг, runtime, конфиг)
-image-builder/     Postinstall и firstboot для базового образа
 docs/              Архитектура, сеть, потоки
-artifacts/         Собранный VHDX + манифест (gitignored)
 state/             Runtime-состояние (gitignored)
 secrets/           SSH-ключи, пароли (gitignored)
 ```
+
+Инфраструктура сборки образа (ISO-ремастеринг, autoinstall, firstboot)
+находится в отдельном репозитории `ubuntu-server-ssh-seed`.

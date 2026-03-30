@@ -15,6 +15,7 @@ network, clipboard, or devices.
 - Docker Desktop (only needed for building the base image)
 - Physical network adapter (Ethernet or WiFi)
 - [Xpra for Windows](https://xpra.org/)
+- [ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed) repo cloned next to this project
 
 ### Build and Install
 
@@ -28,8 +29,7 @@ Get-NetAdapter -Physical
 # 2. Install VM with MAX
 .\install-max.bat
 
-# 3. Launch MAX (or use the desktop shortcut)
-powershell -File scripts\hyperv\launch-max.ps1
+# 3. Start the VM in Hyper-V Manager, then open MAX via the desktop shortcut
 ```
 
 A desktop shortcut is created during installation — just double-click it.
@@ -42,8 +42,8 @@ A desktop shortcut is created during installation — just double-click it.
 
 Three-layer deployment:
 
-1. **Seed Image** — Universal Ubuntu 24.04 base with OS + first-boot mechanism only
-2. **Config Disk (MAXCFG)** — Per-VM: hostname, SSH key, xpra password
+1. **Seed Image** — Universal Ubuntu 24.04 base with OS + first-boot mechanism only (built by seed repo)
+2. **Config Disk (SEEDCFG)** — Per-VM: hostname, SSH key, xpra password
 3. **SSH Provisioning** — Installs MAX, xpra, openbox, nftables over SSH
 
 Details: [docs/architecture.md](docs/architecture.md)
@@ -54,7 +54,8 @@ Details: [docs/architecture.md](docs/architecture.md)
 - Clipboard: VM-to-host only (host-to-VM blocked)
 - Audio: playback only (VM-to-host), microphone blocked
 - File transfer, webcam, printing: all blocked
-- SSH: key-only, no root, no forwarding
+- SSH: key-only, no root, no forwarding; restricted to mgmt subnet
+- xpra: bound to mgmt IP only (192.168.251.2)
 - Network: default-deny firewall with subnet allowlist (enforce mode)
 - IPv6 disabled
 

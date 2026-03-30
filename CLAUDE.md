@@ -10,34 +10,40 @@ A Windows installer that creates a locked-down Ubuntu VM running MAX messenger.
 The VM exports its window back to Windows via xpra, so MAX appears as a regular
 desktop app but cannot access host files, clipboard, network, or hardware.
 
+## Dependency: ubuntu-server-ssh-seed
+
+This project depends on the [ubuntu-server-ssh-seed](../ubuntu-server-ssh-seed)
+repo which provides the generic VM infrastructure:
+
+- Seed base image builder (Ubuntu 24.04 + SSH + firstboot)
+- PowerShell utilities (SSH, crypto, Hyper-V switch management)
+- `New-SeedVm` function (VM creation, config disk, network, SSH wait)
+
+The seed repo must be cloned next to this project (or set `SEED_REPO_PATH`).
+
 ## Architecture: Three Layers
 
 ### Layer 1: Seed Image (Golden Disk)
 
-`build-base-image.bat` -> `scripts/hyperv/build-base-image.ps1`
+Built by the **seed repo** (`ubuntu-server-ssh-seed/build-base-image.bat`).
+Consumer's `build-base-image.bat` delegates to the seed's script with `-AdminUser max`.
 
 A universal, reusable Ubuntu 24.04 base image. Contains ONLY the OS and
 first-boot mechanism. No application software, no secrets, no machine-specific config.
 
-How it's built:
-1. Downloads official Ubuntu 24.04 live-server ISO
-2. Docker repackages it with autoinstall config + postinstall files
-3. Temporary Hyper-V VM boots from the patched ISO -> unattended install
-4. `postinstall.sh` installs firstboot service, hardens SSH, clears machine state
-5. VHDX saved to `artifacts/max-ubuntu-base.vhdx`
+Output: `ubuntu-server-ssh-seed/artifacts/seed-ubuntu-base.vhdx`
 
-Seed contents: Ubuntu, openssh-server, sudo.
-NOT in seed: MAX, xpra, openbox, nftables, SSH keys, passwords.
+### Layer 2: Per-VM Config (SEEDCFG Disk)
 
-### Layer 2: Per-VM Config (MAXCFG Disk)
-
-`bootstrap.ps1` creates a 64MB FAT32 VHDX with label `MAXCFG`:
-- `firstboot.env` — hostname, admin user, network mode, mgmt IP/MAC
+`bootstrap.ps1` calls `New-SeedVm` which creates a 64MB FAT32 VHDX
+with label `SEEDCFG`:
+- `firstboot.env` — SEED_HOSTNAME, SEED_ADMIN_USER, SEED_MGMT_IP/PREFIX/MAC
 - `authorized_keys` — SSH public key
-- `xpra-password.txt` — xpra auth password
+- `xpra-password.txt` — xpra auth password (consumer extra file)
 
-On first boot, `max-firstboot.service` reads MAXCFG and configures
+On first boot, `seed-firstboot.service` reads SEEDCFG and configures
 hostname, SSH keys, systemd-networkd (mgmt static IP + LAN DHCP).
+Extra files (like xpra-password.txt) are copied to `/etc/seed-config/`.
 
 ### Layer 3: Application Software (SSH Provisioning)
 
@@ -56,13 +62,13 @@ starts nftables firewall + gnome-keyring + xpra + MAX.
 ## Key Directories
 
 ```
-scripts/hyperv/    Windows-side PowerShell (build, install, bootstrap, launch)
-scripts/iso/       ISO remaster Dockerfile
-scripts/cloud-init/ Ubuntu autoinstall template (autoinstall-user-data.yaml)
+scripts/hyperv/    Windows-side PowerShell (install, bootstrap)
+  common.ps1         Imports seed-common.ps1 + seed-vm.ps1, adds Get-XpraPath
+  bootstrap.ps1      Calls New-SeedVm then provisions MAX
+  install.ps1        Entry point with elevation and Hyper-V checks
 vm/                Guest-side Linux scripts (provision, runtime, env config)
-image-builder/     Postinstall + firstboot scripts embedded in seed
 docs/              Architecture, network classification, flows, traffic report
-artifacts/         Built VHDX + manifest (gitignored except README)
+artifacts/         (gitignored) consumer artifacts if needed
 state/             Per-machine runtime state (gitignored)
 secrets/           SSH keys, passwords (gitignored)
 ```
@@ -86,14 +92,14 @@ carries two subnets: 192.168.250.x (onec-infra) and 192.168.251.x (self-max-clie
 
 Override if your host has different switches or you run on a separate machine:
 ```powershell
-.\build-base-image.bat -SwitchName "MyExtSwitch" -MgmtSwitchName "MyMgmtSwitch"
+.\install-max.bat -SwitchName "MyExtSwitch" -MgmtSwitchName "MyMgmtSwitch"
 ```
 
 ### MAC addresses and interface matching
 
 - Deterministic MACs computed from VM name + switch name via SHA256
 - Format: `00:15:5D` (Hyper-V OUI) + 3 bytes from hash
-- Ubuntu autoinstall and guest systemd-networkd match interfaces **by MAC**, not by name
+- Guest systemd-networkd matches interfaces **by MAC**, not by name
 - This guarantees the correct NIC always gets the correct config (DHCP vs static mgmt)
 
 ### Management network
@@ -115,8 +121,9 @@ Override if your host has different switches or you run on a separate machine:
 - No shared folders, USB, GPU passthrough
 - Clipboard: VM-to-host only (host-to-VM permanently blocked)
 - Audio: speaker on (VM-to-host for voice messages), microphone blocked
-- SSH: key-only, no root, no forwarding
-- xpra: file transfer, webcam, printing, URL opening all disabled
+- SSH: key-only, no root, no forwarding; restricted to mgmt subnet
+- xpra: bound to mgmt IP only, file transfer/webcam/printing/URL all disabled
+- nftables input restricted to mgmt subnet (192.168.251.0/24)
 - IPv6 disabled, fixed hostname/locale/timezone
 - Default network mode: `enforce` (outbound default-deny with subnet allowlist)
 
@@ -124,13 +131,13 @@ Override if your host has different switches or you run on a separate machine:
 
 - Never commit secrets, SSH keys, downloaded ISOs, or generated state
 - Prefer Hyper-V PowerShell scripts over manual GUI
-- Prefer patched base image over cloud-init (cloud-init is unreliable on Hyper-V)
 - Keep seed minimal: Ubuntu base + SSH + firstboot service only
 - Application packages belong in `vm/provision.sh`, not in the seed
 - Record installed packages in provision.sh immediately when discovered
 - All fixes must be reproducible — edit scripts, not just the live VM
 - If a change weakens isolation, document it explicitly
 - User-facing docs assume a non-technical Windows user
+- Seed infrastructure changes go in `ubuntu-server-ssh-seed`, not here
 
 ## Network Modes
 
@@ -161,8 +168,7 @@ Get-NetAdapter -Physical
 # 2. Install VM from seed (auto-detects NIC)
 .\install-max.bat
 
-# 3. Launch MAX (or use desktop shortcut)
-powershell -File scripts\hyperv\launch-max.ps1
+# 3. Start the VM in Hyper-V Manager, then open MAX via desktop shortcut
 ```
 
 ## Testing Scope (v1)

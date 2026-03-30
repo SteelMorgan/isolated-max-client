@@ -11,7 +11,7 @@ param(
     [int]$MgmtPrefixLength = 24,
     [string]$StateDir = '.\state',
     [string]$SecretsDir = '.\secrets',
-    [string]$BaseImagePath = '.\artifacts\max-ubuntu-base.vhdx',
+    [string]$BaseImagePath = '',
     [int]$MemoryStartupGB = 4,
     [int]$ProcessorCount = 2,
     [ValidateSet('learn', 'enforce')]
@@ -22,6 +22,8 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+# --- MAX-specific helpers ---
 
 function Get-CommandSourceOrNull([string]$Name) {
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
@@ -74,244 +76,6 @@ function Ensure-XpraClient([switch]$AutoInstall) {
     return [string]$path
 }
 
-function Sync-BaseImageVhdx([string]$SourcePath, [string]$DestinationPath, [string]$MetadataPath, [switch]$Force) {
-    $sourceHash = Get-FileSha256 $SourcePath
-    $needsCopy = $Force.IsPresent -or -not (Test-Path $DestinationPath)
-
-    if (-not $needsCopy -and (Test-Path $MetadataPath)) {
-        try {
-            $meta = Get-Content $MetadataPath -Raw | ConvertFrom-Json
-            if ($meta.source_sha256 -ne $sourceHash) { $needsCopy = $true }
-        } catch {
-            $needsCopy = $true
-        }
-    }
-
-    if (-not $needsCopy) { return }
-
-    New-Item -ItemType Directory -Force -Path ([System.IO.Path]::GetDirectoryName($DestinationPath)) | Out-Null
-    Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
-
-    $metaObj = [ordered]@{
-        built_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-        source_file = [System.IO.Path]::GetFullPath($SourcePath)
-        source_sha256 = $sourceHash
-        output_file = [System.IO.Path]::GetFullPath($DestinationPath)
-    }
-    Write-Utf8NoBom $MetadataPath ($metaObj | ConvertTo-Json -Depth 5)
-}
-
-function New-MaxConfigVhdx([string]$OutVhdxPath, [string]$MetadataPath, [string]$AdminUser, [string]$Hostname, [string]$PublicKey, [string]$XpraPassword, [string]$NetworkMode, [string]$MgmtIp, [int]$MgmtPrefixLength, [string]$MgmtMac, [switch]$Force) {
-    $envText = @(
-        "MAX_ADMIN_USER=$AdminUser"
-        "MAX_HOSTNAME=$Hostname"
-        "MAX_NETWORK_MODE=$NetworkMode"
-        "MAX_MGMT_IP=$MgmtIp"
-        "MAX_MGMT_PREFIX=$MgmtPrefixLength"
-        "MAX_MGMT_MAC=$MgmtMac"
-    ) -join "`n"
-    $signature = Get-StringSha256 ($envText + "`n---`n" + $PublicKey + "`n---`n" + $XpraPassword)
-
-    $needsBuild = $Force.IsPresent -or -not (Test-Path $OutVhdxPath)
-    if (-not $needsBuild -and (Test-Path $MetadataPath)) {
-        try {
-            $meta = Get-Content $MetadataPath -Raw | ConvertFrom-Json
-            if ($meta.signature_sha256 -ne $signature) { $needsBuild = $true }
-        } catch {
-            $needsBuild = $true
-        }
-    }
-
-    if (-not $needsBuild) { return }
-
-    $cfgDir = Join-Path ([System.IO.Path]::GetDirectoryName($OutVhdxPath)) 'maxcfg'
-    if (Test-Path $cfgDir) { Remove-Item -Recurse -Force $cfgDir }
-    New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-
-    Write-Utf8NoBom (Join-Path $cfgDir 'firstboot.env') ($envText + "`n")
-    Write-Utf8NoBom (Join-Path $cfgDir 'authorized_keys') ($PublicKey.Trim() + "`n")
-    Write-Utf8NoBom (Join-Path $cfgDir 'xpra-password.txt') ($XpraPassword.Trim() + "`n")
-
-    if (Test-Path $OutVhdxPath) { Remove-Item -Force $OutVhdxPath }
-    New-VHD -Path $OutVhdxPath -SizeBytes 64MB -Dynamic | Out-Null
-    $disk = Mount-VHD -Path $OutVhdxPath -PassThru
-    try {
-        $diskNum = $disk.DiskNumber
-        Initialize-Disk -Number $diskNum -PartitionStyle MBR -ErrorAction Stop | Out-Null
-        $part = New-Partition -DiskNumber $diskNum -UseMaximumSize
-        $mountPath = Join-Path $cfgDir 'mnt'
-        New-Item -ItemType Directory -Force -Path $mountPath | Out-Null
-        Add-PartitionAccessPath -DiskNumber $diskNum -PartitionNumber $part.PartitionNumber -AccessPath $mountPath | Out-Null
-        Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel 'MAXCFG' -Confirm:$false | Out-Null
-        Start-Sleep -Seconds 1
-        # Write files with explicit flush to disk (prevents data loss on dismount)
-        foreach ($f in @('firstboot.env','authorized_keys','xpra-password.txt')) {
-            $src = Join-Path $cfgDir $f
-            $dst = Join-Path $mountPath $f
-            $bytes = [System.IO.File]::ReadAllBytes($src)
-            $fs = [System.IO.FileStream]::new($dst, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-            $fs.Write($bytes, 0, $bytes.Length)
-            $fs.Flush($true)
-            $fs.Close()
-        }
-        Start-Sleep -Seconds 1
-        # Verify all files landed
-        foreach ($f in @('firstboot.env','authorized_keys','xpra-password.txt')) {
-            $p = Join-Path $mountPath $f
-            $sz = (Get-Item $p -ErrorAction SilentlyContinue).Length
-            if (-not $sz -or $sz -eq 0) {
-                throw "MAXCFG verification failed: $f missing or empty"
-            }
-            Write-Host ('  MAXCFG: {0} ({1} bytes)' -f $f, $sz)
-        }
-        Remove-PartitionAccessPath -DiskNumber $diskNum -PartitionNumber $part.PartitionNumber -AccessPath $mountPath -ErrorAction SilentlyContinue | Out-Null
-    } finally {
-        Dismount-VHD -Path $OutVhdxPath -ErrorAction SilentlyContinue | Out-Null
-    }
-
-    $metaObj = [ordered]@{
-        built_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-        output_file = [System.IO.Path]::GetFullPath($OutVhdxPath)
-        signature_sha256 = $signature
-    }
-    Write-Utf8NoBom $MetadataPath ($metaObj | ConvertTo-Json -Depth 5)
-}
-
-function Remove-ExistingVm([string]$VmName, [string]$VmDir) {
-    $vm = Get-VM -Name $VmName -ErrorAction SilentlyContinue
-    if ($vm) {
-        if ($vm.State -ne 'Off') {
-            Stop-VM -Name $VmName -Force -TurnOff | Out-Null
-        }
-        Remove-VM -Name $VmName -Force | Out-Null
-    }
-    if (Test-Path $VmDir) {
-        Remove-Item -Recurse -Force $VmDir
-    }
-}
-
-function Ensure-VmDiskAttached([string]$VmName, [string]$DiskPath) {
-    $attached = Get-VMHardDiskDrive -VMName $VmName -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $DiskPath } | Select-Object -First 1
-    if (-not $attached) {
-        Add-VMHardDiskDrive -VMName $VmName -Path $DiskPath | Out-Null
-    }
-}
-
-function Set-LinuxVmFirmware([string]$VmName, [string]$PreferredDiskPath) {
-    if (-not (Get-Command Set-VMFirmware -ErrorAction SilentlyContinue)) { return }
-
-    $vm = Get-VM -Name $VmName -ErrorAction SilentlyContinue
-    if (-not $vm) { return }
-    if ($vm.State -ne 'Off') {
-        Stop-VM -Name $VmName -Force -TurnOff | Out-Null
-    }
-
-    $bootDisk = Get-VMHardDiskDrive -VMName $VmName -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $PreferredDiskPath } | Select-Object -First 1
-    if (-not $bootDisk) {
-        $bootDisk = Get-VMHardDiskDrive -VMName $VmName -ErrorAction SilentlyContinue | Select-Object -First 1
-    }
-
-    try {
-        if ($bootDisk) {
-            Set-VMFirmware -VMName $VmName -EnableSecureBoot On -SecureBootTemplate 'MicrosoftUEFICertificateAuthority' -FirstBootDevice $bootDisk | Out-Null
-        } else {
-            Set-VMFirmware -VMName $VmName -EnableSecureBoot On -SecureBootTemplate 'MicrosoftUEFICertificateAuthority' | Out-Null
-        }
-    } catch {
-        Write-Host 'Could not apply Linux Secure Boot template. Secure Boot will be disabled for this VM.'
-        if ($bootDisk) {
-            Set-VMFirmware -VMName $VmName -EnableSecureBoot Off -FirstBootDevice $bootDisk | Out-Null
-        } else {
-            Set-VMFirmware -VMName $VmName -EnableSecureBoot Off | Out-Null
-        }
-    }
-}
-
-function Set-LinuxVmMemory([string]$VmName, [Int64]$MemoryStartupBytes) {
-    if (-not (Get-Command Set-VMMemory -ErrorAction SilentlyContinue)) { return }
-    Set-VMMemory -VMName $VmName -DynamicMemoryEnabled $false -StartupBytes $MemoryStartupBytes | Out-Null
-}
-
-function Get-VmIpv4Addresses([string]$VmName) {
-    $ips = @()
-    try {
-        $ips = @(Get-VMNetworkAdapter -VMName $VmName -ErrorAction SilentlyContinue | Select-Object -ExpandProperty IPAddresses)
-    } catch {}
-    return @($ips | Where-Object { $_ -match '^(?:\d{1,3}\.){3}\d{1,3}$' -and $_ -ne '0.0.0.0' })
-}
-
-function Show-VmNetworkDiagnostics([string]$VmName, [string]$SwitchName) {
-    Write-Host ''
-    Write-Host 'VM network diagnostic summary:'
-    try {
-        $vm = Get-VM -Name $VmName -ErrorAction SilentlyContinue
-        if ($vm) { Write-Host ('- VM state: {0}' -f $vm.State) }
-    } catch {}
-    Write-Host ('- Hyper-V switch: {0}' -f $SwitchName)
-    try {
-        $adapters = Get-VMNetworkAdapter -VMName $VmName -ErrorAction SilentlyContinue
-        if (-not $adapters) {
-            Write-Host '- VM network adapters: none reported by Hyper-V'
-        } else {
-            foreach ($adapter in $adapters) {
-                $ips = @($adapter.IPAddresses | Where-Object { $_ })
-                $ipText = if ($ips.Count -gt 0) { $ips -join ', ' } else { 'none' }
-                Write-Host ('- Adapter {0}: switch={1}; mac={2}; status={3}; ip={4}' -f $adapter.Name, $adapter.SwitchName, $adapter.MacAddress, $adapter.Status, $ipText)
-            }
-        }
-    } catch {}
-    Write-Host '- If the VM console shows localhost login and there is no IPv4 here, the guest likely booted but did not finish first-boot network setup.'
-}
-
-function Show-SshFailureDiagnostics([string]$VmName, [string]$VmIp, [string]$ConfigVhdxPath) {
-    Write-Host ''
-    Write-Host 'SSH did not become available. Diagnostic summary:'
-    try {
-        $vm = Get-VM -Name $VmName -ErrorAction SilentlyContinue
-        if ($vm) { Write-Host ('- VM state: {0}' -f $vm.State) }
-    } catch {}
-    try {
-        $ips = Get-VmIpv4Addresses $VmName
-        if ($ips.Count -gt 0) {
-            Write-Host ('- Reported IPv4: {0}' -f ($ips -join ', '))
-        } else {
-            Write-Host '- Reported IPv4: none'
-        }
-    } catch {}
-    try {
-        $fw = Get-VMFirmware -VMName $VmName -ErrorAction SilentlyContinue
-        if ($fw) { Write-Host ('- Secure Boot: {0}; Template: {1}' -f $fw.SecureBoot, $fw.SecureBootTemplate) }
-    } catch {}
-    Write-Host ('- Config disk: {0}' -f $ConfigVhdxPath)
-    Write-Host '- If the VM console shows localhost login instead of max-box, the base image first-boot service likely did not apply the MAXCFG disk.'
-}
-
-function Wait-ForVmIp([string]$VmName, [int]$TimeoutSeconds = 180) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    do {
-        $ips = Get-VmIpv4Addresses $VmName
-        if ($ips.Count -gt 0) { return $ips[0] }
-        Start-Sleep -Seconds 5
-    } while ((Get-Date) -lt $deadline)
-    throw "Timed out waiting for Hyper-V to report an IPv4 address for VM $VmName."
-}
-
-function Wait-ForSsh([string]$RemoteHost, [string]$User, [string]$IdentityFile, [int]$TimeoutSeconds = 180) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    $sshArgs = Get-SshOptions $IdentityFile
-    $sshArgs += @(("{0}@{1}" -f $User, $RemoteHost), 'echo ready')
-    $prevEAP = $ErrorActionPreference
-    do {
-        $ErrorActionPreference = 'Continue'
-        & ssh @sshArgs *> $null
-        $ec = $LASTEXITCODE
-        $ErrorActionPreference = $prevEAP
-        if ($ec -eq 0) { return }
-        Start-Sleep -Seconds 5
-    } while ((Get-Date) -lt $deadline)
-    throw "Timed out waiting for SSH on $User@$RemoteHost"
-}
-
 function New-GuestEnvText([string]$TemplatePath, [string]$NetworkMode, [string]$XpraPassword) {
     $text = Get-Content $TemplatePath -Raw
     $text = [regex]::Replace($text, '(?m)^NETWORK_MODE=.*$', "NETWORK_MODE=$NetworkMode")
@@ -344,7 +108,6 @@ function New-MaxShortcut([string]$ProjectRoot, [string]$ConnectionFilePath) {
         throw 'Xpra client not found. Cannot create shortcut.'
     }
 
-    # Prefer xpra.exe (GUI, no console window) over xpra_cmd.exe (console)
     $xpraDir = Split-Path $xpra
     $xpraGui = Join-Path $xpraDir 'xpra.exe'
     $target = if (Test-Path $xpraGui) { $xpraGui } else { $xpra }
@@ -396,10 +159,13 @@ function Invoke-Preflight([string]$NetAdapterName, [string]$StatePath, [string]$
     }
 
     if (Test-Path $BaseImageFullPath) {
-        Add-PreflightResult $results 'Patched base image' 'PASS' $BaseImageFullPath
+        Add-PreflightResult $results 'Seed base image' 'PASS' $BaseImageFullPath
     } else {
-        Add-PreflightResult $results 'Patched base image' 'FAIL' ('Base VHDX not found: {0}' -f $BaseImageFullPath)
+        Add-PreflightResult $results 'Seed base image' 'FAIL' ('Base VHDX not found: {0}. Run build-base-image in the seed repo first.' -f $BaseImageFullPath)
     }
+
+    $seedRepoPath = Get-SeedRepoPath
+    Add-PreflightResult $results 'Seed repo' 'PASS' $seedRepoPath
 
     if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
         Add-PreflightResult $results 'Hyper-V PowerShell' 'PASS' 'Hyper-V PowerShell cmdlets are available.'
@@ -451,7 +217,7 @@ function Invoke-Preflight([string]$NetAdapterName, [string]$StatePath, [string]$
         Add-PreflightResult $results 'Physical NIC' 'FAIL' ("Adapter '$NetAdapterName' not found.$hint")
     }
 
-    foreach ($dir in @($StatePath, [System.IO.Path]::GetDirectoryName($BaseImageFullPath))) {
+    foreach ($dir in @($StatePath)) {
         try {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $probe = Join-Path $dir '.write-test.tmp'
@@ -490,6 +256,8 @@ function Invoke-Preflight([string]$NetAdapterName, [string]$StatePath, [string]$
     return $results
 }
 
+# --- Main flow ---
+
 if (-not (Test-Admin)) {
     throw 'Run this script from an elevated PowerShell window.'
 }
@@ -497,17 +265,25 @@ if (-not (Test-Admin)) {
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $StatePath = Join-Path $ProjectRoot $StateDir
 $SecretsPath = Join-Path $ProjectRoot $SecretsDir
-$BaseImageFullPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $BaseImagePath))
-$VmRoot = Join-Path $StatePath 'vms'
-$VmDir = Join-Path $VmRoot $VmName
-$OsVhdxPath = Join-Path $VmDir "$VmName-os.vhdx"
-$OsVhdxMetaPath = Join-Path $VmDir "$VmName-os.vhdx.json"
-$ConfigVhdxPath = Join-Path $VmDir "$VmName-config.vhdx"
-$ConfigVhdxMetaPath = Join-Path $VmDir "$VmName-config.vhdx.json"
+
+# Resolve base image: explicit param > consumer artifacts > seed artifacts
+if ($BaseImagePath) {
+    $BaseImageFullPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $BaseImagePath))
+} else {
+    $consumerImage = Join-Path $ProjectRoot 'artifacts\max-ubuntu-base.vhdx'
+    $seedImage = Join-Path (Get-SeedRepoPath) 'artifacts\seed-ubuntu-base.vhdx'
+    if (Test-Path $consumerImage) {
+        $BaseImageFullPath = $consumerImage
+    } elseif (Test-Path $seedImage) {
+        $BaseImageFullPath = $seedImage
+    } else {
+        $BaseImageFullPath = $seedImage
+    }
+}
+
 $GeneratedPath = Join-Path $PSScriptRoot 'generated'
 $GeneratedVmPath = Join-Path $GeneratedPath $VmName
-
-New-Item -ItemType Directory -Force -Path $StatePath, $SecretsPath, $VmRoot, $GeneratedPath, $GeneratedVmPath | Out-Null
+New-Item -ItemType Directory -Force -Path $StatePath, $SecretsPath, $GeneratedPath, $GeneratedVmPath | Out-Null
 
 Write-Step 'Running preflight'
 $preflight = Invoke-Preflight $NetAdapterName $StatePath $BaseImageFullPath $MemoryStartupGB
@@ -525,100 +301,52 @@ if ($PreflightOnly) {
 $script:VmStarted = $false
 
 try {
-    Write-Step 'Preparing SSH key'
-    $keypair = Ensure-RepoSshKeypair $SecretsPath $VmName
-    $PublicKey = (Get-Content $keypair.PublicKeyPath -Raw).Trim()
-
-    Write-Step 'Preparing local secrets'
+    # Prepare xpra password for the config disk
     $XpraPasswordPath = Join-Path $SecretsPath "$VmName-xpra-password.txt"
     if (-not (Test-Path $XpraPasswordPath)) {
         Set-Content -Path $XpraPasswordPath -Value (New-RandomSecret)
     }
     $XpraPassword = (Get-Content $XpraPasswordPath -Raw).Trim()
-    $memoryBytes = [Int64]$MemoryStartupGB * 1GB
 
-    if ($ForceRecreate) {
-        Write-Step 'Removing existing VM and local VM artifacts'
-        Remove-ExistingVm $VmName $VmDir
-    }
+    # Create the VM via seed (handles SSH key, base image, config disk, network, boot, SSH wait)
+    $seedResult = New-SeedVm `
+        -VmName $VmName `
+        -AdminUser $AdminUser `
+        -NetAdapterName $NetAdapterName `
+        -BaseImagePath $BaseImageFullPath `
+        -SwitchName $SwitchName `
+        -MgmtSwitchName $MgmtSwitchName `
+        -MgmtHostIp $MgmtHostIp `
+        -MgmtVmIp $MgmtVmIp `
+        -MgmtPrefixLength $MgmtPrefixLength `
+        -StateDir $StatePath `
+        -SecretsDir $SecretsPath `
+        -MemoryStartupGB $MemoryStartupGB `
+        -ProcessorCount $ProcessorCount `
+        -ExtraConfigFiles @{
+            'xpra-password.txt' = ($XpraPassword.Trim() + "`n")
+        } `
+        -ForceRecreate:$ForceRecreate
 
-    Write-Step 'Preparing patched base image'
-    Sync-BaseImageVhdx $BaseImageFullPath $OsVhdxPath $OsVhdxMetaPath -Force:$ForceRecreate
-
-    Write-Step 'Building MAX config disk'
-    $LanMac = Get-DeterministicMac ("{0}|lan|{1}" -f $VmName, $SwitchName)
-    $MgmtMac = Get-DeterministicMac ("{0}|mgmt|{1}" -f $VmName, $MgmtSwitchName)
-    $MgmtMacColon = ($MgmtMac -replace '(.{2})(?!$)','$1:').ToLowerInvariant()
-    New-MaxConfigVhdx $ConfigVhdxPath $ConfigVhdxMetaPath $AdminUser $VmName $PublicKey $XpraPassword $NetworkMode $MgmtVmIp $MgmtPrefixLength $MgmtMacColon -Force:$ForceRecreate
-
-    Write-Step 'Preparing network switches'
-    $SwitchName = Ensure-ExternalSwitch $SwitchName $NetAdapterName
-    Ensure-InternalSwitch $MgmtSwitchName $MgmtHostIp $MgmtPrefixLength
-
-    $vm = Get-VM -Name $VmName -ErrorAction SilentlyContinue
-    if (-not $vm) {
-        Write-Step 'Creating Hyper-V VM'
-        New-Item -ItemType Directory -Force -Path $VmDir | Out-Null
-        New-VM -Name $VmName -Generation 2 -MemoryStartupBytes $memoryBytes -VHDPath $OsVhdxPath -SwitchName $SwitchName -Path $VmDir | Out-Null
-        if (Get-Command Set-VMProcessor -ErrorAction SilentlyContinue) {
-            Set-VMProcessor -VMName $VmName -Count $ProcessorCount | Out-Null
-        }
-        if (Get-Command Set-VM -ErrorAction SilentlyContinue) {
-            Set-VM -VMName $VmName -AutomaticCheckpointsEnabled $false -CheckpointType Disabled -AutomaticStartAction Nothing -AutomaticStopAction ShutDown | Out-Null
-        }
-        Add-VMNetworkAdapter -VMName $VmName -SwitchName $MgmtSwitchName -Name 'mgmt' | Out-Null
-        Ensure-VmDiskAttached $VmName $ConfigVhdxPath
-    } else {
-        Write-Step 'Reusing existing VM'
-        $mgmtAdapter = Get-VMNetworkAdapter -VMName $VmName -Name 'mgmt' -ErrorAction SilentlyContinue
-        if (-not $mgmtAdapter) {
-            if ($vm.State -ne 'Off') { Stop-VM -Name $VmName -Force -TurnOff | Out-Null }
-            Add-VMNetworkAdapter -VMName $VmName -SwitchName $MgmtSwitchName -Name 'mgmt' | Out-Null
-        }
-        Ensure-VmDiskAttached $VmName $ConfigVhdxPath
-    }
-
-    try {
-        Get-VMNetworkAdapter -VMName $VmName | Where-Object { $_.Name -ne 'mgmt' } | Set-VMNetworkAdapter -StaticMacAddress $LanMac | Out-Null
-    } catch {}
-    try {
-        Set-VMNetworkAdapter -VMName $VmName -Name 'mgmt' -StaticMacAddress $MgmtMac | Out-Null
-    } catch {}
-
-    Set-LinuxVmFirmware $VmName $OsVhdxPath
-    Set-LinuxVmMemory $VmName $memoryBytes
-
-    Write-Step 'Starting VM'
-    $vm = Get-VM -Name $VmName -ErrorAction Stop
-    if ($vm.State -ne 'Running') {
-        Start-VM -Name $VmName | Out-Null
-    }
     $script:VmStarted = $true
+    $VmIp = $seedResult.VmIp
+    $SshKeyPath = $seedResult.SshKeyPath
 
-    $VmIp = $MgmtVmIp
-    Write-Host "Management IP: $VmIp"
-
-    Write-Step 'Waiting for SSH'
-    try {
-        Wait-ForSsh $VmIp $AdminUser $keypair.PrivateKeyPath 180
-    } catch {
-        Show-SshFailureDiagnostics $VmName $VmIp $ConfigVhdxPath
-        throw
-    }
+    # --- MAX-specific provisioning (everything below is consumer code) ---
 
     Write-Step 'Uploading guest scripts'
-    Invoke-Ssh $VmIp $AdminUser $keypair.PrivateKeyPath 'mkdir -p ~/max-bootstrap'
-    Copy-ToGuestAndNormalize (Join-Path $ProjectRoot 'vm') $VmIp $AdminUser $keypair.PrivateKeyPath '~/max-bootstrap'
+    Invoke-Ssh $VmIp $AdminUser $SshKeyPath 'mkdir -p ~/max-bootstrap'
+    Copy-ToGuestAndNormalize (Join-Path $ProjectRoot 'vm') $VmIp $AdminUser $SshKeyPath '~/max-bootstrap'
 
     Write-Step 'Running guest provisioning'
-    Invoke-Ssh $VmIp $AdminUser $keypair.PrivateKeyPath "sudo ~/max-bootstrap/vm/provision.sh"
+    Invoke-Ssh $VmIp $AdminUser $SshKeyPath "sudo ~/max-bootstrap/vm/provision.sh"
 
     Write-Step 'Applying guest MAX config'
     $GuestEnvPath = Join-Path $GeneratedVmPath 'max-box.env'
     $GuestEnvText = New-GuestEnvText (Join-Path $ProjectRoot 'vm\max-box.env.example') $NetworkMode $XpraPassword
     Write-Utf8NoBom $GuestEnvPath $GuestEnvText
-    Copy-ToGuest $GuestEnvPath $VmIp $AdminUser $keypair.PrivateKeyPath '~/max-bootstrap/max-box.env'
-    Invoke-Ssh $VmIp $AdminUser $keypair.PrivateKeyPath "sudo install -m 0600 ~/max-bootstrap/max-box.env /etc/max-box/max-box.env && sudo systemctl enable --now max-box.service && sudo systemctl is-active max-box.service"
+    Copy-ToGuest $GuestEnvPath $VmIp $AdminUser $SshKeyPath '~/max-bootstrap/max-box.env'
+    Invoke-Ssh $VmIp $AdminUser $SshKeyPath "sudo install -m 0600 ~/max-bootstrap/max-box.env /etc/max-box/max-box.env && sudo systemctl enable --now max-box.service && sudo systemctl is-active max-box.service"
 
     Write-Step 'Installing Windows Xpra client'
     $xpraPath = Ensure-XpraClient -AutoInstall:$AutoInstallDependencies
@@ -634,9 +362,9 @@ try {
     Write-Host "VM name: $VmName"
     Write-Host "Management IP: $VmIp"
     Write-Host "SSH user: $AdminUser"
-    Write-Host "SSH key: $($keypair.PrivateKeyPath)"
+    Write-Host "SSH key: $SshKeyPath"
     Write-Host "Management switch: $MgmtSwitchName"
-    Write-Host "Config disk: $ConfigVhdxPath"
+    Write-Host "Config disk: $($seedResult.ConfigVhdxPath)"
     Write-Host "Base image: $BaseImageFullPath"
     Write-Host "xpra password file: $XpraPasswordPath"
     Write-Host "xpra client: $xpraPath"
@@ -644,8 +372,8 @@ try {
     Write-Host "Network mode: $NetworkMode"
     Write-Host ''
     Write-Host 'Next:'
-    Write-Host '1. Double-click the desktop shortcut "MAX Messenger".'
-    Write-Host '2. The VM will start automatically when you open MAX.'
+    Write-Host '1. Start the VM in Hyper-V Manager.'
+    Write-Host '2. Double-click the desktop shortcut "MAX Messenger".'
 } catch {
     Write-Host ''
     Write-Host "Bootstrap failed: $_"

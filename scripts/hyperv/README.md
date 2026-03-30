@@ -7,22 +7,15 @@ build-base-image.bat
 install-max.bat
 ```
 
-`build-base-image.bat` prepares the patched Ubuntu base image.
+`build-base-image.bat` delegates to the seed repo to build the patched Ubuntu base image.
 
 `install-max.bat` creates the Hyper-V VM from that image and prepares the MAX launcher.
 
 Technical entry points (PowerShell as Administrator):
 
 ```powershell
-.\scripts\hyperv\build-base-image.ps1 -NetAdapterName "Ethernet"
 .\scripts\hyperv\install.ps1 -NetAdapterName "Ethernet"
 .\scripts\hyperv\bootstrap.ps1 -NetAdapterName "Ethernet"
-```
-
-If you want to validate only the Docker remaster stage without Hyper-V, use:
-
-```powershell
-.\scripts\hyperv\build-base-image.ps1 -NetAdapterName "Ethernet" -IsoOnly
 ```
 
 If you want to check the host first without creating a VM, use:
@@ -30,6 +23,24 @@ If you want to check the host first without creating a VM, use:
 ```powershell
 .\scripts\hyperv\install.ps1 -NetAdapterName "Ethernet" -PreflightOnly
 ```
+
+## Dependency: ubuntu-server-ssh-seed
+
+This project imports PowerShell functions from the
+[ubuntu-server-ssh-seed](../../../ubuntu-server-ssh-seed) repo:
+
+- `seed-common.ps1` — generic utilities (SSH, crypto, Hyper-V switches)
+- `seed-vm.ps1` — `New-SeedVm` function (VM creation, config disk, SSH wait)
+
+The seed repo is resolved via `SEED_REPO_PATH` env var, or as a sibling directory.
+
+## Script Files
+
+| File | Purpose |
+|------|---------|
+| `common.ps1` | Imports seed-common.ps1 + seed-vm.ps1, adds Get-XpraPath |
+| `install.ps1` | Entry point: elevation, Hyper-V check, calls bootstrap.ps1 |
+| `bootstrap.ps1` | Calls New-SeedVm, then provisions MAX via SSH |
 
 ## Hyper-V Switches
 
@@ -49,7 +60,7 @@ project on the same host. Both projects share the same switches:
 If you run on a different machine or prefer different names:
 
 ```powershell
-.\build-base-image.bat -SwitchName "MyExtSwitch" -MgmtSwitchName "MyMgmtSwitch"
+.\install-max.bat -SwitchName "MyExtSwitch" -MgmtSwitchName "MyMgmtSwitch"
 ```
 
 ## Deployment Layers
@@ -58,27 +69,12 @@ The project uses a three-layer approach. See `docs/architecture.md` for details.
 
 | Layer | What | Built by | Contains |
 |-------|------|----------|----------|
-| 1. Seed (golden disk) | `artifacts/max-ubuntu-base.vhdx` | `build-base-image.bat` | Ubuntu + SSH + firstboot service |
-| 2. Per-VM config | `state/vms/max-box/max-box-config.vhdx` | `bootstrap.ps1` | SSH key, xpra password, hostname, mgmt MAC |
+| 1. Seed (golden disk) | `seed-ubuntu-base.vhdx` | seed repo | Ubuntu + SSH + firstboot service |
+| 2. Per-VM config | `state/vms/max-box/max-box-config.vhdx` | `New-SeedVm` | SSH key, xpra password, hostname, mgmt MAC |
 | 3. Application | installed over SSH | `bootstrap.ps1` + `vm/provision.sh` | MAX, xpra, openbox, nftables |
 
 The seed is universal — it can be reused for any number of VMs without rebuilding.
 Application software can be updated over SSH without touching the seed.
-
-## Seed Image Build
-
-The seed builder (`build-base-image.ps1`) does this:
-
-1. Downloads the official Ubuntu Server 24.04 live-server ISO
-2. Builds a Docker ISO-remaster image locally (xorriso + grub)
-3. Renders `scripts/cloud-init/autoinstall-user-data.yaml` with deterministic MACs
-4. Embeds `image-builder/max-debian-base/files/` (postinstall.sh, firstboot service) into the ISO
-5. Boots a temporary Hyper-V VM from the patched ISO
-6. Ubuntu installs itself unattended (~10-15 min)
-7. `postinstall.sh` runs during install: installs firstboot, hardens SSH, clears machine state
-8. Resulting VHDX saved to `artifacts/max-ubuntu-base.vhdx`
-
-The intermediate patched ISO is cached in `downloads/_iso-cache/` by content hash.
 
 ## What Install Preflight Checks
 
@@ -86,42 +82,37 @@ The install preflight report checks:
 
 - elevated PowerShell
 - Windows edition suitability for Hyper-V
-- Hyper-V PowerShell availability
-- Hyper-V feature state
+- Hyper-V PowerShell availability and feature state
 - hardware virtualization and firmware state
-- selected Hyper-V switch
+- selected Hyper-V switch / physical NIC
 - required commands (`ssh`, `scp`, `ssh-keygen`, `curl.exe`, `winget`)
 - Windows Xpra client availability
-- presence of the patched base VHDX
-- writable state and artifact folders
+- presence of the seed base VHDX
+- seed repo accessibility
+- writable state folders
 - basic disk and memory conditions
 
 ## What Bootstrap Does (Layer 2 + 3)
 
 Bootstrap applies per-VM config and installs application software:
 
-1. Generates SSH keypair in `secrets/ssh/<vm>/` (if not exists)
-2. Generates random xpra password in `secrets/` (if not exists)
-3. Copies seed VHDX from `artifacts/` to `state/vms/<vm>/`
-4. Creates MAXCFG config VHDX (FAT32, 64MB) with:
-   - `firstboot.env` (hostname, admin user, network mode, mgmt MAC/IP)
-   - `authorized_keys` (SSH public key)
-   - `xpra-password.txt`
-5. Creates Hyper-V VM, attaches both disks
-6. Sets deterministic MACs, firmware settings, starts VM
-7. Waits for first-boot completion and SSH availability
-8. Uploads `vm/` scripts, runs `vm/provision.sh` (installs MAX, xpra, etc.)
-9. Applies `max-box.env` and enables `max-box.service`
-10. Creates desktop shortcut `MAX Messenger`
+1. Generates xpra password in `secrets/` (if not exists)
+2. Calls `New-SeedVm` (from seed repo) which:
+   - Generates SSH keypair in `secrets/ssh/<vm>/`
+   - Copies seed VHDX to `state/vms/<vm>/`
+   - Creates SEEDCFG config disk with firstboot.env + authorized_keys + xpra-password.txt
+   - Creates/reuses Hyper-V VM, attaches disks, sets MACs
+   - Starts VM, waits for SSH
+3. Uploads `vm/` scripts, runs `vm/provision.sh` (installs MAX, xpra, etc.)
+4. Applies `max-box.env` and enables `max-box.service`
+5. Creates desktop shortcut `MAX Messenger`
 
 ## Red Text During Installation
 
 During SSH provisioning (Layer 3), PowerShell may display red text in the console.
 This is **not an error**. PowerShell treats any output to stderr as an error and
 renders it in red. Linux tools (apt, dpkg, ssh) routinely write progress messages,
-warnings, and informational output to stderr — for example, apt's download progress,
-dpkg's configuration notices, or SSH's host key messages. The installation is working
-correctly as long as it continues to the next step.
+warnings, and informational output to stderr.
 
 ## Useful Flags
 
@@ -131,18 +122,8 @@ All scripts:
 - `-SwitchName`: Hyper-V external switch name (default: `onec-external`)
 - `-MgmtSwitchName`: Hyper-V internal management switch name (default: `onec-mgmt`)
 
-Builder:
-
-- `-IsoOnly`: build only the patched Ubuntu installer ISO and stop before Hyper-V
-- `-RefreshSource`: re-download the Ubuntu installer ISO
-- `-RebuildBuilder`: rebuild the Docker ISO builder image without cache
-- `-ForceRecreate`: recreate the temporary Hyper-V build VM and its disk
-
 Installer/bootstrap:
 
 - `-PreflightOnly`: run checks only, do not create or change VM resources
 - `-ForceRecreate`: remove the existing VM and its local VM artifacts, then build from scratch
-- `-BaseImagePath`: use a different patched base VHDX instead of `artifacts/max-ubuntu-base.vhdx`
-
-
-
+- `-BaseImagePath`: use a different seed VHDX (default: auto-detect from seed repo artifacts)
