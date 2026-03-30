@@ -64,6 +64,7 @@ Details: [docs/architecture.md](docs/architecture.md)
 ## Security Model
 
 - MAX runs inside a Hyper-V VM, never on the host
+- External IP is visible to MAX servers (can be routed through a VPN/tunnel, but not implemented in this project)
 - Clipboard: VM-to-host only (host-to-VM blocked)
 - Audio: playback only (VM-to-host), microphone blocked
 - File transfer, webcam, printing: all blocked
