@@ -103,16 +103,23 @@ function New-RandomSecret([int]$Length = 32) {
     }
 }
 
-function Get-SshOptions([string]$IdentityFile) {
-    return @(
+function Get-SshOptions([string]$IdentityFile, [string]$KnownHostsFile = '') {
+    $opts = @(
         '-o', 'BatchMode=yes',
         '-o', 'ConnectTimeout=10',
         '-o', 'ConnectionAttempts=1',
         '-o', 'StrictHostKeyChecking=accept-new',
-        '-o', 'UserKnownHostsFile=/dev/null',
         '-o', 'IdentitiesOnly=yes',
         '-i', $IdentityFile
     )
+    if ($KnownHostsFile) {
+        $opts += @('-o', "UserKnownHostsFile=$KnownHostsFile")
+    } else {
+        # Default: per-key known_hosts file next to the identity file
+        $khFile = Join-Path (Split-Path $IdentityFile) 'known_hosts'
+        $opts += @('-o', "UserKnownHostsFile=$khFile")
+    }
+    return $opts
 }
 
 function Invoke-Ssh([string]$RemoteHost, [string]$User, [string]$IdentityFile, [string]$Command) {

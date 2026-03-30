@@ -1,5 +1,12 @@
 # Handoff
 
+> **Historical document.** This was the initial design brief from the GPT-based session
+> that started this project. The actual implementation differs in several ways:
+> Ubuntu 24.04 is used instead of Debian 12, clipboard (VM-to-host) and audio
+> (speaker) are enabled, and the enforce-mode allowlist uses CIDR subnets.
+> See [CLAUDE.md](CLAUDE.md) and [docs/architecture.md](docs/architecture.md)
+> for the current state.
+
 ## Goal
 
 Run the Russian MAX messenger in the most constrained practical environment possible, while keeping daily PC usage convenient from a Windows host.

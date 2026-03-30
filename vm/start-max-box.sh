@@ -93,8 +93,8 @@ table inet maxbox {
         policy drop;
         iif "lo" accept
         ct state established,related accept
-        tcp dport 22 accept
-        tcp dport ${XPRA_PORT} accept
+        ip saddr 192.168.251.0/24 tcp dport 22 accept
+        ip saddr 192.168.251.0/24 tcp dport ${XPRA_PORT} accept
         icmp type echo-request accept
     }
 

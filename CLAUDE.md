@@ -26,7 +26,7 @@ How it's built:
 4. `postinstall.sh` installs firstboot service, hardens SSH, clears machine state
 5. VHDX saved to `artifacts/max-ubuntu-base.vhdx`
 
-Seed contents: Ubuntu, openssh-server, sudo, ufw, max-firstboot.service.
+Seed contents: Ubuntu, openssh-server, sudo.
 NOT in seed: MAX, xpra, openbox, nftables, SSH keys, passwords.
 
 ### Layer 2: Per-VM Config (MAXCFG Disk)
@@ -44,12 +44,14 @@ hostname, SSH keys, systemd-networkd (mgmt static IP + LAN DHCP).
 `install-max.bat` -> `scripts/hyperv/install.ps1` -> `bootstrap.ps1`
 
 After first boot, bootstrap connects via SSH and runs `vm/provision.sh`:
-- Installs MAX, xpra, openbox, nftables, Hyper-V tools
+- Installs MAX, xpra (from xpra.org), openbox, nftables, gnome-keyring, Hyper-V tools
+- Removes MAX's bundled libsecret (forces system libsecret for D-Bus compatibility)
+- Disables gnome-keyring autostart/prompter (managed by start-max-box.sh)
 - Configures `max-box.service` and `/etc/max-box/max-box.env`
 - Creates desktop shortcut on Windows
 
 Guest runtime: `vm/start-max-box.sh` runs as systemd service,
-starts nftables firewall + xpra + MAX.
+starts nftables firewall + gnome-keyring + xpra + MAX.
 
 ## Key Directories
 
@@ -59,7 +61,7 @@ scripts/iso/       ISO remaster Dockerfile
 scripts/cloud-init/ Ubuntu autoinstall template (autoinstall-user-data.yaml)
 vm/                Guest-side Linux scripts (provision, runtime, env config)
 image-builder/     Postinstall + firstboot scripts embedded in seed
-docs/              Architecture, network classification, flows, seed strategy
+docs/              Architecture, network classification, flows, traffic report
 artifacts/         Built VHDX + manifest (gitignored except README)
 state/             Per-machine runtime state (gitignored)
 secrets/           SSH keys, passwords (gitignored)
@@ -90,8 +92,7 @@ Override if your host has different switches or you run on a separate machine:
 ### MAC addresses and interface matching
 
 - Deterministic MACs computed from VM name + switch name via SHA256
-- Seed format: `SHA256("{VmName}|lan|{SwitchName}")` and `SHA256("{VmName}|mgmt|{MgmtSwitchName}")`
-- First 3 bytes: `00:15:5D` (Hyper-V OUI), next 3 bytes from hash
+- Format: `00:15:5D` (Hyper-V OUI) + 3 bytes from hash
 - Ubuntu autoinstall and guest systemd-networkd match interfaces **by MAC**, not by name
 - This guarantees the correct NIC always gets the correct config (DHCP vs static mgmt)
 
@@ -99,7 +100,7 @@ Override if your host has different switches or you run on a separate machine:
 
 - Host IP: 192.168.251.1, VM IP: 192.168.251.2 (subnet /24)
 - Always reachable from host regardless of LAN/DHCP state
-- Used for SSH provisioning and ongoing management
+- Used for SSH provisioning and xpra connection
 
 ### Parameters
 
@@ -111,11 +112,13 @@ Override if your host has different switches or you run on a separate machine:
 
 - MAX runs inside a Hyper-V VM, never on the host
 - External switch for LAN, internal switch for management only
-- No shared folders, clipboard, USB, audio, webcam
+- No shared folders, USB, GPU passthrough
+- Clipboard: VM-to-host only (host-to-VM permanently blocked)
+- Audio: speaker on (VM-to-host for voice messages), microphone blocked
 - SSH: key-only, no root, no forwarding
-- Xpra: clipboard/files/audio/webcam/printing all disabled
+- xpra: file transfer, webcam, printing, URL opening all disabled
 - IPv6 disabled, fixed hostname/locale/timezone
-- Two network modes: `learn` (log all, allow all) and `enforce` (default-deny whitelist)
+- Default network mode: `enforce` (outbound default-deny with subnet allowlist)
 
 ## Development Rules
 
@@ -124,14 +127,27 @@ Override if your host has different switches or you run on a separate machine:
 - Prefer patched base image over cloud-init (cloud-init is unreliable on Hyper-V)
 - Keep seed minimal: Ubuntu base + SSH + firstboot service only
 - Application packages belong in `vm/provision.sh`, not in the seed
+- Record installed packages in provision.sh immediately when discovered
+- All fixes must be reproducible — edit scripts, not just the live VM
 - If a change weakens isolation, document it explicitly
 - User-facing docs assume a non-technical Windows user
 
 ## Network Modes
 
 - **learn**: outbound ACCEPT, log all connections for classification
-- **enforce**: outbound DROP, allow only whitelisted hosts from `MAX_ALLOW_HOSTS`
-- Current allowlist: `download.max.ru, max.ru, web.max.ru, platform-api.max.ru, botapi.max.ru`
+- **enforce**: outbound DROP, allow only subnets from `MAX_ALLOW_IPS`
+
+Current enforce allowlist (CIDR subnets):
+```
+155.212.204.0/24   — VK (MAX backend)
+130.49.0.0/16      — VK infrastructure
+5.101.40.0/24      — VK/OK CDN
+151.101.0.0/16     — Fastly CDN (VK content)
+217.20.128.0/17    — OK CDN
+34.244.58.147      — AWS (VK push service, required)
+```
+
+DNS: upstream servers auto-detected from systemd-resolved.
 
 ## Build & Run
 
@@ -142,12 +158,6 @@ Get-NetAdapter -Physical
 # 1. Build seed image (one-time, ~15 min, auto-detects NIC)
 .\build-base-image.bat
 
-# 1a. Or specify NIC and switch names explicitly:
-powershell -File scripts\hyperv\build-base-image.ps1 `
-    -NetAdapterName "Ethernet" `
-    -SwitchName "onec-external" `
-    -MgmtSwitchName "onec-mgmt"
-
 # 2. Install VM from seed (auto-detects NIC)
 .\install-max.bat
 
@@ -157,5 +167,5 @@ powershell -File scripts\hyperv\launch-max.ps1
 
 ## Testing Scope (v1)
 
-Must work: login, chats, text messages, images, files.
+Must work: login, chats, text messages, images, files, voice message playback.
 Out of scope: voice calls, video calls, mic/webcam access.

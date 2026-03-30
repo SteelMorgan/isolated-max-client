@@ -4,61 +4,55 @@
 
 This repository builds an isolated way to run the MAX messenger on a Windows host.
 
-The primary deployment target is now:
+The deployment target is:
 
-- Windows host
-- Hyper-V
-- prebuilt Debian base image prepared outside the installer
-- one-shot PowerShell bootstrap on Windows
-- dedicated Linux guest used only for MAX
-- `xpra` seamless window export back to Windows
-
-The old `cloud-init`-first Hyper-V path is no longer the preferred design. It may remain in the repository temporarily during migration, but new work should not depend on it as the main strategy.
+- Windows host with Hyper-V
+- Prebuilt Ubuntu 24.04 base image prepared via Docker ISO remastering
+- One-shot PowerShell bootstrap on Windows
+- Dedicated Linux guest used only for MAX
+- `xpra` desktop mode — MAX appears as a regular Windows app window
 
 ## Security Goals
 
 Changes in this project should preserve these goals:
 
 - MAX must not run directly on the Windows host.
-- MAX must not see host files, clipboard, browser state, or user profile data.
-- The guest should use NAT and should not see the normal LAN directly.
-- Network egress should move toward default-deny with explicit allow rules.
+- MAX must not see host files, clipboard (host-to-VM direction), browser state, or user profile data.
+- The guest uses an external Hyper-V switch (not bridged) for LAN/internet access.
+- Network egress uses default-deny with explicit subnet allowlist (enforce mode).
+- Clipboard works VM-to-host only. Host-to-VM is permanently blocked.
+- Audio: speaker (VM-to-host) enabled for voice message playback. Microphone blocked.
+- File transfer, webcam, printing, URL opening: all blocked in xpra.
 - Voice and video calling are out of scope for v1.
-- The project should support two network modes:
-  - `learn`: observe and classify network needs
-  - `enforce`: allow only approved destinations
+- The project supports two network modes:
+  - `learn`: observe and classify network needs (all outbound allowed + logged)
+  - `enforce`: allow only approved subnets (default-deny)
 
 ## Automation Goals
 
 The preferred user experience is:
 
-1. Run one Windows installer entry point.
-2. The installer prepares all required local state.
-3. The installer creates and boots the VM from a patched base image.
-4. The guest applies first-boot settings from a simple config disk.
-5. The installer connects through SSH only after the guest has configured itself.
-6. The user opens MAX through `xpra`.
+1. Run `build-base-image.bat` once to prepare the universal base image.
+2. Run `install-max.bat` to create VM, provision MAX, and create desktop shortcut.
+3. Double-click the shortcut to use MAX.
 
 Manual guest setup should be avoided unless there is no reliable scripted path.
 
 ## Image Strategy
 
-The preferred image strategy is:
-
-- prepare a Debian base image reproducibly through Docker-based build tooling
-- embed a project-controlled first-boot mechanism inside that image
-- inject only machine-specific data at install time
-- avoid relying on Hyper-V `cloud-init` datasource behavior as the primary setup path
+- Prepare an Ubuntu 24.04 base image reproducibly through Docker-based ISO remastering
+- Embed a project-controlled first-boot mechanism inside that image
+- Inject only machine-specific data at install time via MAXCFG config disk
+- Application software installed via SSH provisioning (Layer 3), not baked into the seed
 
 ## Local State
 
-The repository may create local machine-specific data under ignored folders such as:
+The repository may create local machine-specific data under ignored folders:
 
-- `state/`
-- `secrets/`
-- generated config-drive artifacts
-- downloaded source images
-- local build outputs for patched images
+- `state/` — per-VM runtime state
+- `secrets/` — SSH keys, xpra passwords
+- `artifacts/` — built VHDX images
+- `downloads/` — cached Ubuntu ISO
 
 Never commit generated SSH keys, per-machine config, downloaded images, or runtime logs.
 
@@ -73,7 +67,9 @@ User-facing documentation must assume a non-technical Windows user:
 
 ## Implementation Notes
 
-- Prefer Hyper-V scripts over manual GUI instructions.
-- Prefer a patched Debian base image over runtime `cloud-init` customization.
-- Keep the guest package set minimal: Debian base, SSH, `xpra`, `openbox`, MAX, firewall tooling.
+- Prefer Hyper-V PowerShell scripts over manual GUI instructions.
+- Prefer a patched base image over runtime cloud-init customization.
+- Keep the guest package set minimal.
 - If a change weakens isolation for convenience, call it out explicitly in docs.
+- Record all installed packages in `vm/provision.sh` immediately when discovered.
+- All fixes must be reproducible — edit scripts, not just the live VM.

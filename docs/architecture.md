@@ -2,7 +2,7 @@
 
 ## Main Idea
 
-MAX runs inside a small Ubuntu virtual machine in Hyper-V.
+MAX runs inside a small Ubuntu 24.04 virtual machine in Hyper-V.
 
 Windows is only the host. The app itself does not run on Windows.
 
@@ -10,20 +10,21 @@ The user sees the app window on Windows through `xpra`.
 
 ## Three-Layer Deployment
 
-The deployment is split into three distinct layers:
-
 ### Layer 1: Seed Image (Golden Disk)
 
-A universal Ubuntu 24.04 base image (`artifacts/max-ubuntu-base.vhdx`) that contains only the OS and the first-boot mechanism. No application software, no user keys, no machine-specific config.
+A universal Ubuntu 24.04 base image (`artifacts/max-ubuntu-base.vhdx`) that contains
+only the OS and the first-boot mechanism. No application software, no user keys,
+no machine-specific config.
 
 Built once by `build-base-image.bat`. Can be reused for any number of VMs.
 
 **What the seed contains:**
 - Ubuntu Server 24.04 (minimal)
-- openssh-server, sudo, ca-certificates, curl, ufw
-- `max-firstboot.service` + `max-firstboot.sh` — a one-shot systemd service
+- openssh-server, sudo, ca-certificates, curl
+- `max-firstboot.service` + `max-firstboot.sh` — one-shot systemd service
 - SSH hardening (key-only, no root, no forwarding)
 - Generic DHCP network config as fallback
+- systemd-networkd with MAC-based interface matching
 - IPv6 disabled, locale C.UTF-8, timezone UTC
 
 **What the seed does NOT contain:**
@@ -67,28 +68,20 @@ and runs `vm/provision.sh` over SSH.
 
 **What provision.sh installs:**
 - MAX messenger (from `download.max.ru` apt repo)
-- xpra (remote display server)
-- openbox (window manager)
+- xpra (from `xpra.org` repo — Ubuntu ships v3.x, need v6.x for Windows client)
+- openbox (window manager, maximizes MAX without decorations)
 - nftables (firewall)
+- gnome-keyring (Secret Service for MAX credential storage)
 - Hyper-V integration tools (`linux-tools-virtual`, `linux-cloud-tools-virtual`)
-- Runtime dependencies: dbus-x11, fonts, xauth, locales
+- Runtime dependencies: dbus-x11, fonts, libsecret, libxcb, Qt6 support libs, xclip
 
 **What provision.sh configures:**
-- `max-box.service` — systemd service that runs `start-max-box.sh`
+- `max-box.service` — systemd service running `start-max-box.sh`
 - `/etc/max-box/max-box.env` — runtime config (network mode, allowlist, xpra settings)
-- SSH hardening (redundant with seed, ensures consistency)
-- IPv6 disabled via sysctl
-
-## Why This Design
-
-| Concern | Solution |
-|---------|----------|
-| Isolation | Hyper-V VM — no shared folders, clipboard, USB, audio |
-| Reproducibility | Seed image built from ISO, deterministic and cacheable |
-| Portability | Seed is universal — same VHDX for any machine |
-| Security | Secrets never in the seed, only on per-VM config disk |
-| Flexibility | Application layer can be updated via SSH without rebuilding seed |
-| Predictability | No cloud-init dependency — firstboot service is simple shell script |
+- Openbox: maximize all windows without decorations
+- Removes MAX's bundled libsecret (forces system libsecret for D-Bus compatibility)
+- Disables gnome-keyring autostart/prompter (managed by start-max-box.sh instead)
+- SSH hardening, IPv6 disabled via sysctl
 
 ## Networking
 
@@ -106,7 +99,7 @@ Windows Host                         Hyper-V VM (max-box)
 +------------------+                 +--------------------------+
 ```
 
-- **Management** (internal) — always reachable, static IPs, used for SSH
+- **Management** (internal) — always reachable, static IPs, used for SSH and xpra
 - **LAN** (external) — internet access for the VM via DHCP
 - Deterministic MAC addresses computed from VM name + switch name via SHA256
 - Interfaces matched by MAC in both autoinstall and systemd-networkd
@@ -115,25 +108,65 @@ Windows Host                         Hyper-V VM (max-box)
 
 ### Learn
 
-Outbound traffic is allowed. All new connections are logged for classification.
+Outbound policy: `accept`. All new connections logged by nftables with
+prefix `maxbox-out`. Used during initial setup to discover which servers
+MAX needs to function.
+
+Analyze logs: `sudo journalctl -k | grep maxbox-out`
 
 ### Enforce
 
-Outbound traffic is default-deny. Only approved destinations from `MAX_ALLOW_HOSTS` are allowed.
+Outbound policy: `drop`. Only traffic to subnets listed in `MAX_ALLOW_IPS`
+is allowed. DNS to upstream resolvers is also allowed.
+
+Current allowlist (subnet-based to handle VK IP rotation):
+
+| Subnet | Owner | Purpose |
+|--------|-------|---------|
+| 155.212.204.0/24 | VK | MAX backend servers |
+| 130.49.0.0/16 | VK | VK infrastructure |
+| 5.101.40.0/24 | VK/OK | CDN (media, files) |
+| 151.101.0.0/16 | Fastly | CDN for VK content |
+| 217.20.128.0/17 | OK | CDN (avatars, previews) |
+| 34.244.58.147 | AWS | VK push service (required) |
+
+DNS: upstream servers from systemd-resolved are auto-detected and allowed.
+
+Switching modes: edit `NETWORK_MODE` in `/etc/max-box/max-box.env` on the VM,
+then `sudo systemctl restart max-box`.
 
 ## Runtime
 
 `max-box.service` runs `start-max-box.sh` which:
 1. Reads `/etc/max-box/max-box.env`
-2. Resolves `MAX_ALLOW_HOSTS` to IPv4
-3. Builds and applies nftables firewall rules
-4. Starts xpra with MAX as child process (clipboard/files/audio/webcam disabled)
+2. Waits for systemd-resolved upstream DNS config
+3. Resolves `MAX_ALLOW_HOSTS` to IPv4 (if any hostnames configured)
+4. Passes through CIDR subnets from `MAX_ALLOW_IPS`
+5. Builds and applies nftables firewall rules
+6. Starts gnome-keyring-daemon (unlocked, for MAX credential storage)
+7. Starts xpra desktop session with:
+   - MAX as child process (inside openbox WM)
+   - Clipboard: VM-to-host only
+   - Audio: speaker on (VM-to-host), microphone off
+   - File transfer, webcam, printing: disabled
+
+## xpra Channel Security
+
+| Channel | Direction | Status |
+|---------|-----------|--------|
+| Clipboard | VM → host | Enabled |
+| Clipboard | Host → VM | Blocked |
+| Audio (speaker) | VM → host | Enabled |
+| Microphone | Host → VM | Blocked |
+| File transfer | Both | Blocked |
+| Webcam | Host → VM | Blocked |
+| Printing | Both | Blocked |
+| URL opening | Both | Blocked |
 
 ## What The VM Should Not Have
 
 - Shared folders
-- Shared clipboard
 - Drag and drop
-- Microphone, webcam, printer forwarding
 - USB passthrough
 - Bridged networking (use external switch with DHCP)
+- GPU passthrough

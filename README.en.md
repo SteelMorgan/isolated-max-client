@@ -1,60 +1,73 @@
-# MAX In A Separate Virtual Machine
+# MAX In An Isolated Virtual Machine
 
 Russian version: [README.md](README.md)
 
-This project is for running MAX inside a dedicated Hyper-V virtual machine instead of directly on Windows.
+This project runs the MAX messenger inside an isolated Hyper-V virtual machine.
+MAX runs in Ubuntu, and its window is exported back to Windows via xpra —
+the user sees MAX as a regular Windows app, but it has no access to host files,
+network, clipboard, or devices.
 
-The primary deployment strategy is now:
+## Quick Start
 
-- Windows only runs the installer and the MAX window
-- MAX itself runs inside a Debian VM
-- the Debian base system is prepared ahead of time as a patched image
-- first boot reads a small config disk with machine-specific settings and SSH keys
+### Prerequisites
 
-This replaces the older Hyper-V `cloud-init` path, which proved too fragile in practice.
+- Windows 10/11 Pro with Hyper-V enabled
+- Docker Desktop (only needed for building the base image)
+- Physical network adapter (Ethernet or WiFi)
+- [Xpra for Windows](https://xpra.org/)
 
-## Primary Direction
+### Build and Install
 
-The main deployment flow is now:
+```powershell
+# 0. Check your network adapter name
+Get-NetAdapter -Physical
 
-1. Build a custom Debian installer ISO locally through Docker remastering.
-2. Use that ISO to install a clean Debian system into a temporary Hyper-V VM.
-3. Keep the resulting `VHDX` as our own reusable base image.
-4. Let the Windows installer create the real user VM from that `VHDX`.
-5. Attach a small config disk with hostname, SSH key, and local settings.
-6. Let the guest apply those settings through its own first-boot logic.
+# 1. Build the base image (one-time, ~15 minutes)
+.\build-base-image.bat
 
-Docker is used here as a build tool, not as the user's day-to-day runtime.
+# 2. Install VM with MAX
+.\install-max.bat
 
-## Why We Are Leaving cloud-init Behind
+# 3. Launch MAX (or use the desktop shortcut)
+powershell -File scripts\hyperv\launch-max.ps1
+```
 
-The old combination of:
+A desktop shortcut is created during installation — just double-click it.
 
-- Debian NoCloud image
-- Hyper-V
-- `CIDATA` seed disk
-- automated SSH wait
+> **Note:** Red text may appear in the console during installation.
+> This is not an error — PowerShell renders SSH stderr output in red,
+> even for normal warnings.
 
-turned out to be too brittle. The VM could boot but still fail to apply `cloud-init`, which then broke hostname setup, SSH access, and automation.
+## Architecture
 
-## Current Scope
+Three-layer deployment:
 
-Version 1 is still focused on:
+1. **Seed Image** — Universal Ubuntu 24.04 base with OS + first-boot mechanism only
+2. **Config Disk (MAXCFG)** — Per-VM: hostname, SSH key, xpra password
+3. **SSH Provisioning** — Installs MAX, xpra, openbox, nftables over SSH
 
-- text messages
-- images
-- file sending and receiving
+Details: [docs/architecture.md](docs/architecture.md)
 
-Voice and video remain out of scope.
+## Security Model
 
-## Project Layout
+- MAX runs inside a Hyper-V VM, never on the host
+- Clipboard: VM-to-host only (host-to-VM blocked)
+- Audio: playback only (VM-to-host), microphone blocked
+- File transfer, webcam, printing: all blocked
+- SSH: key-only, no root, no forwarding
+- Network: default-deny firewall with subnet allowlist (enforce mode)
+- IPv6 disabled
 
-- `AGENTS.md`: project rules
-- `docs/architecture.md`: target architecture
-- `docs/patched-image.md`: patched-image and first-boot design
-- `scripts/iso/`: Docker remastering for the Debian installer ISO
-- `image-builder/max-debian-base/files/`: first-boot and postinstall files embedded into the base image
-- `scripts/hyperv/`: Windows installer and Hyper-V scripts
-- `vm/`: guest-side MAX and network-mode scripts
+## Network Modes
 
+- **learn**: all outbound allowed, new connections logged for analysis
+- **enforce**: outbound default-deny, only allowlisted subnets permitted
 
+Current allowlist: VK infrastructure subnets covering MAX backend, CDN,
+and push services. See [docs/network-traffic-report.md](docs/network-traffic-report.md).
+
+## Supported Features (v1)
+
+Works: login, text messages, images, files, voice message playback, clipboard VM-to-host.
+
+Not supported: voice calls, video calls, microphone, webcam, host-to-VM clipboard.

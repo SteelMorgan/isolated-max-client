@@ -65,7 +65,7 @@ apt-get install -y --no-install-recommends \
     xclip \
     tzdata \
     xauth \
-    xpra \
+    xpra=6.4.3-r0-1 \
     max
 
 # MAX bundles its own libsecret which can't talk to gnome-keyring via D-Bus.

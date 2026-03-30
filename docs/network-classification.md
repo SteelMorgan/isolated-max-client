@@ -17,6 +17,7 @@ Traffic is necessary if blocking it breaks one of the approved user flows:
 - text messaging
 - image transfer
 - file transfer
+- voice message playback
 
 Evidence should be repeatable.
 
@@ -35,32 +36,28 @@ Examples:
 - recommendation feeds
 - web content not required for chat delivery
 
-## Learning Process
+## Completed Analysis
 
-1. Run a single user flow.
-2. Keep outbound traffic allowed.
-3. Record DNS lookups and new outbound connection attempts.
-4. Group connections by timing and purpose.
-5. Re-run the same flow with selected blocks.
-6. Mark each destination as `core`, `media`, `updates`, `telemetry`, or `unknown`.
+The learn-mode analysis was completed on 2026-03-30.
+See [network-traffic-report.md](network-traffic-report.md) for the full report.
 
-The current guest-side `learn` mode is a logging-friendly mode:
+All observed traffic was classified and the enforce-mode allowlist was built
+using CIDR subnets to handle VK IP rotation.
 
-- outbound policy is `accept`
-- new outbound flows are logged by nftables
-- the result is evidence gathering, not final policy
+Key finding: all MAX traffic goes to VK-owned infrastructure (155.212.204.0/24,
+130.49.0.0/16, 5.101.40.0/24, 217.20.128.0/17) plus Fastly CDN (151.101.0.0/16)
+and one AWS instance (34.244.58.147) that is required for connectivity.
 
-## Enforcement Process
+## Enforcement
 
-Only `core` and approved `media` endpoints should be allowed in v1.
+The enforce mode uses subnet-based allowlists (`MAX_ALLOW_IPS`) instead of
+hostname resolution. This is more reliable because:
 
-`updates`, `telemetry`, and `unknown` should stay blocked until proven necessary.
+- VK rotates IPs within subnets
+- Hostname resolution at service start may not cover all IPs used during runtime
+- Subnets are stable even when individual IPs change
 
-The current guest-side `enforce` mode is:
-
-- outbound policy `drop`
-- DNS allowed when configured
-- approved destination IPs allowed by port and protocol
+DNS is allowed to upstream resolvers auto-detected from systemd-resolved.
 
 ## VPN And Proxy
 
@@ -73,13 +70,10 @@ That means MAX sees:
 - the VPN or proxy public IP
 - not the user's regular home or office public IP
 
-It also gives one more place where traffic can be filtered or logged.
-
 ### What it protects
 
 - reduces direct exposure of the user's normal public IP
 - can separate MAX traffic from all other traffic
-- can add another logging and blocking point
 
 ### What it does not protect
 
@@ -87,20 +81,7 @@ It also gives one more place where traffic can be filtered or logged.
 - does not stop MAX from fingerprinting the guest itself
 - does not replace the need for a guest firewall
 
-### Simpler option
+### Current status
 
-Start without VPN or proxy:
-
-- lower setup cost
-- fewer moving parts
-- easier first version
-
-### Stronger option
-
-Add later:
-
-- WireGuard inside the guest
-- a dedicated SOCKS or HTTPS proxy
-- or a separate firewall/VLAN path
-
-That is stronger, but more work to automate and support.
+v1 does not use VPN or proxy. Can be added later as WireGuard inside the guest,
+a dedicated SOCKS/HTTPS proxy, or a separate firewall/VLAN path.

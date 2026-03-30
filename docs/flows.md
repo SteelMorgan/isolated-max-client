@@ -12,11 +12,13 @@ These are the flows we care about in v1.
 - receive image
 - send file
 - receive file
+- play voice messages (audio playback VM-to-host)
+- copy text from MAX to Windows clipboard
+- app restart preserves login session (gnome-keyring persistence)
 
 ## Nice To Have
 
 - desktop notifications inside the guest session
-- app restart after reboot
 
 ## Out Of Scope For v1
 
@@ -24,6 +26,7 @@ These are the flows we care about in v1.
 - video calls
 - microphone access
 - webcam access
+- paste from host clipboard into MAX
 
 ## Test Method
 
@@ -37,3 +40,6 @@ For every event we should be able to say:
 - whether the connection was required for the flow
 
 That gives us a clean basis for the final allowlist.
+
+See [network-traffic-report.md](network-traffic-report.md) for the completed
+analysis from learn mode.
