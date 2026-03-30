@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$VmName = 'max-box',
-    [string]$AdminUser = 'max',
+    [string]$AdminUser = 'seed',
     [Parameter(Mandatory=$true)]
     [string]$NetAdapterName,
     [string]$SwitchName = 'onec-external',

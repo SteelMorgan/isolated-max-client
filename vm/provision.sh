@@ -77,9 +77,8 @@ update-locale LANG=C.UTF-8 LC_ALL=C.UTF-8
 ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 dpkg-reconfigure -f noninteractive tzdata
 
-if ! id -u max >/dev/null 2>&1; then
-    useradd --create-home --shell /bin/bash max
-fi
+# The seed image creates user 'seed' during autoinstall.
+# Provisioning runs as seed via SSH, no extra user needed.
 
 install -d -m 0755 /etc/max-box
 install -d -m 0755 /usr/local/lib/max-box
@@ -89,8 +88,8 @@ install -m 0755 "${SCRIPT_DIR}/start-max-box.sh" /usr/local/lib/max-box/start-ma
 install -m 0644 "${SCRIPT_DIR}/max-box.service" /etc/systemd/system/max-box.service
 
 # Openbox config: maximize all windows without decorations so MAX fills the xpra desktop
-install -d -m 0755 -o max -g max /home/max/.config/openbox
-cat > /home/max/.config/openbox/rc.xml <<'OBEOF'
+install -d -m 0755 -o seed -g seed /home/seed/.config/openbox
+cat > /home/seed/.config/openbox/rc.xml <<'OBEOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <applications>
@@ -101,7 +100,7 @@ cat > /home/max/.config/openbox/rc.xml <<'OBEOF'
   </applications>
 </openbox_config>
 OBEOF
-chown max:max /home/max/.config/openbox/rc.xml
+chown seed:seed /home/seed/.config/openbox/rc.xml
 
 # Disable competing gnome-keyring instances and the GUI password prompter.
 # Our start-max-box.sh manages keyring unlock explicitly; systemd user
@@ -115,10 +114,10 @@ done
 # Disable the prompter binary itself — D-Bus activation can bypass renamed service files
 [ -f /usr/libexec/gcr-prompter ] && mv /usr/libexec/gcr-prompter /usr/libexec/gcr-prompter.disabled
 # Mask systemd user services (they auto-activate on the user bus)
-install -d -m 0755 /home/max/.config/systemd/user
-ln -sf /dev/null /home/max/.config/systemd/user/gnome-keyring-daemon.service
-ln -sf /dev/null /home/max/.config/systemd/user/gnome-keyring-daemon.socket
-chown -R max:max /home/max/.config/systemd
+install -d -m 0755 /home/seed/.config/systemd/user
+ln -sf /dev/null /home/seed/.config/systemd/user/gnome-keyring-daemon.service
+ln -sf /dev/null /home/seed/.config/systemd/user/gnome-keyring-daemon.socket
+chown -R seed:seed /home/seed/.config/systemd
 
 if [[ ! -f /etc/max-box/max-box.env ]]; then
     install -m 0600 "${SCRIPT_DIR}/max-box.env.example" /etc/max-box/max-box.env

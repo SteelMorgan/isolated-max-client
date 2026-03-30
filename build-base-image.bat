@@ -30,4 +30,4 @@ echo Hyper-V switches (override with -SwitchName / -MgmtSwitchName):
 echo   External: onec-external  (bound to physical NIC, provides LAN/internet)
 echo   Mgmt:     onec-mgmt      (internal, host 192.168.251.1 ^<-^> VM 192.168.251.2)
 echo.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SEED_REPO%\scripts\hyperv\build-base-image.ps1" -NetAdapterName "%NIC%" -AdminUser max -HoldOnExit -ForceRecreate %*
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SEED_REPO%\scripts\hyperv\build-base-image.ps1" -NetAdapterName "%NIC%" -HoldOnExit -ForceRecreate %*

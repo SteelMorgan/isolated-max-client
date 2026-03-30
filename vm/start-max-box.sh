@@ -7,8 +7,8 @@ if [[ -f "$ENV_FILE" ]]; then
     source "$ENV_FILE"
 fi
 
-MAX_USER="${MAX_USER:-max}"
-MAX_HOME="${MAX_HOME:-/home/max}"
+MAX_USER="${MAX_USER:-seed}"
+MAX_HOME="${MAX_HOME:-/home/seed}"
 MAX_HOSTNAME="${MAX_HOSTNAME:-max-box}"
 NETWORK_MODE="${NETWORK_MODE:-learn}"
 XPRA_PORT="${XPRA_PORT:-14500}"
