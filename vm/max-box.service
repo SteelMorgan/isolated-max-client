@@ -1,7 +1,7 @@
 [Unit]
 Description=Isolated MAX desktop session
-After=network-online.target
-Wants=network-online.target
+After=network-online.target systemd-resolved.service
+Wants=network-online.target systemd-resolved.service
 
 [Service]
 Type=simple

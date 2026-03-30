@@ -62,6 +62,7 @@ apt-get install -y --no-install-recommends \
     openbox \
     openssh-server \
     python3-lz4 \
+    xclip \
     tzdata \
     xauth \
     xpra \
@@ -101,6 +102,23 @@ cat > /home/max/.config/openbox/rc.xml <<'OBEOF'
 </openbox_config>
 OBEOF
 chown max:max /home/max/.config/openbox/rc.xml
+
+# Disable competing gnome-keyring instances and the GUI password prompter.
+# Our start-max-box.sh manages keyring unlock explicitly; systemd user
+# services and XDG autostart would start a second locked daemon.
+rm -f /etc/xdg/autostart/gnome-keyring-secrets.desktop \
+      /etc/xdg/autostart/gnome-keyring-ssh.desktop \
+      /etc/xdg/autostart/gnome-keyring-pkcs11.desktop 2>/dev/null || true
+for f in org.gnome.keyring.SystemPrompter.service org.gnome.keyring.PrivatePrompter.service; do
+    [ -f "/usr/share/dbus-1/services/$f" ] && mv "/usr/share/dbus-1/services/$f" "/usr/share/dbus-1/services/${f}.disabled"
+done
+# Disable the prompter binary itself — D-Bus activation can bypass renamed service files
+[ -f /usr/libexec/gcr-prompter ] && mv /usr/libexec/gcr-prompter /usr/libexec/gcr-prompter.disabled
+# Mask systemd user services (they auto-activate on the user bus)
+install -d -m 0755 /home/max/.config/systemd/user
+ln -sf /dev/null /home/max/.config/systemd/user/gnome-keyring-daemon.service
+ln -sf /dev/null /home/max/.config/systemd/user/gnome-keyring-daemon.socket
+chown -R max:max /home/max/.config/systemd
 
 if [[ ! -f /etc/max-box/max-box.env ]]; then
     install -m 0600 "${SCRIPT_DIR}/max-box.env.example" /etc/max-box/max-box.env

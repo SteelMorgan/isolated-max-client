@@ -58,7 +58,7 @@ resolve_ipv4_list() {
             echo "Wildcards are not supported: $item" >&2
             exit 1
         fi
-        if [[ "$item" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        if [[ "$item" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$ ]]; then
             printf '%s\n' "$item"
             continue
         fi
@@ -148,7 +148,23 @@ setup_firewall() {
 
     mapfile -t host_items < <(csv_to_lines "$MAX_ALLOW_HOSTS")
     mapfile -t ip_items < <(csv_to_lines "$MAX_ALLOW_IPS")
-    mapfile -t dns_servers < <(awk '/^nameserver / {print $2}' /etc/resolv.conf | awk '/^[0-9.]+$/')
+
+    # Wait for systemd-resolved to populate upstream DNS config (may lag on boot)
+    local _dns_wait
+    for _dns_wait in 1 2 3 5 5; do
+        if [[ -s /run/systemd/resolve/resolv.conf ]] \
+           && grep -q '^nameserver' /run/systemd/resolve/resolv.conf 2>/dev/null; then
+            break
+        fi
+        echo "Waiting for systemd-resolved upstream config..." >&2
+        sleep "$_dns_wait"
+    done
+
+    # Collect DNS servers: stub (127.0.0.53) + real upstream servers.
+    mapfile -t dns_servers < <({
+        awk '/^nameserver / {print $2}' /etc/resolv.conf
+        awk '/^nameserver / {print $2}' /run/systemd/resolve/resolv.conf 2>/dev/null
+    } | awk '/^[0-9.]+$/' | sort -u)
     mapfile -t allowed_ips < <(resolve_ipv4_list "${host_items[@]}" "${ip_items[@]}")
 
     if [[ "${#allowed_ips[@]}" -eq 0 ]]; then
@@ -222,13 +238,20 @@ main() {
     # On first run this creates a new keyring; on subsequent runs it unlocks the existing one.
     install -d -m 0700 -o "$MAX_USER" -g "$MAX_USER" "${MAX_HOME}/.local/share/keyrings"
 
-    # Wrapper script: unlock keyring THEN start MAX (sequential, not parallel).
+    # Wrapper script: start gnome-keyring-daemon with --replace to take over
+    # any auto-activated instance, unlock it, then start MAX.
+    # The daemon runs in background for the entire session.
     local max_wrapper="${MAX_HOME}/.xpra/start-max-with-keyring.sh"
     cat > "$max_wrapper" <<WREOF
 #!/bin/sh
-echo "" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null
+# Kill any existing keyring daemon on this bus, start ours with --replace
+echo "" | gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 --foreground &
+KEYRING_PID=\$!
 sleep 2
-exec ${app_cmd}
+${app_cmd}
+MAX_EXIT=\$?
+kill \$KEYRING_PID 2>/dev/null
+exit \$MAX_EXIT
 WREOF
     chmod +x "$max_wrapper"
     chown "$MAX_USER:$MAX_USER" "$max_wrapper"
@@ -253,7 +276,7 @@ WREOF
             --resize-display=1024x768 \
             --html=off \
             --exit-with-children=yes \
-            --pulseaudio=no \
+            --pulseaudio=yes \
             --notifications=no \
             --bell=no \
             --printing=no \
@@ -261,7 +284,7 @@ WREOF
             --open-files=no \
             --open-url=no \
             --webcam=no \
-            --speaker=off \
+            --speaker=on \
             --microphone=off \
             --clipboard=yes \
             --clipboard-direction=to-client \
