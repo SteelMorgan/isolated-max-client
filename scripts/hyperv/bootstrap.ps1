@@ -15,7 +15,7 @@ param(
     [int]$MemoryStartupGB = 4,
     [int]$ProcessorCount = 2,
     [ValidateSet('learn', 'enforce')]
-    [string]$NetworkMode = 'learn',
+    [string]$NetworkMode = 'enforce',
     [switch]$ForceRecreate,
     [switch]$PreflightOnly,
     [switch]$AutoInstallDependencies
@@ -348,10 +348,7 @@ try {
     $connectionFile = Save-ConnectionMetadata $StatePath $VmName $VmIp $XpraPasswordPath 14500
     $shortcutPath = New-MaxShortcut $ProjectRoot $connectionFile
 
-    Write-Step 'Shutting down VM to save resources'
-    Stop-VM -Name $VmName -Force -ErrorAction SilentlyContinue | Out-Null
-
-    Write-Step 'Bootstrap complete'
+    Write-Step 'Bootstrap complete (VM is running)'
     Write-Host "VM name: $VmName"
     Write-Host "Management IP: $VmIp"
     Write-Host "SSH user: $AdminUser"
@@ -364,9 +361,7 @@ try {
     Write-Host "Desktop shortcut: $shortcutPath"
     Write-Host "Network mode: $NetworkMode"
     Write-Host ''
-    Write-Host 'Next:'
-    Write-Host '1. Start the VM in Hyper-V Manager.'
-    Write-Host '2. Double-click the desktop shortcut "MAX Messenger".'
+    Write-Host 'Next: Double-click the desktop shortcut "MAX Messenger".'
 } catch {
     Write-Host ''
     Write-Host "Bootstrap failed: $_"

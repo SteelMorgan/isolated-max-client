@@ -44,6 +44,8 @@ apt-get install -y --no-install-recommends \
     gnome-keyring \
     gnupg \
     libasound2t64 \
+    libegl1 \
+    libpipewire-0.3-0t64 \
     libopengl0 \
     libpulse0 \
     libsecret-1-0 \
@@ -66,6 +68,7 @@ apt-get install -y --no-install-recommends \
     tzdata \
     xauth \
     xpra=6.4.3-r0-1 \
+    xpra-x11=6.4.3-r0-1 \
     max
 
 # MAX bundles its own libsecret which can't talk to gnome-keyring via D-Bus.
@@ -153,6 +156,10 @@ EOF
 fi
 systemctl enable ssh
 systemctl restart ssh
+
+# Disable xpra's built-in server/proxy — it grabs port 14500 before max-box.service
+systemctl disable --now xpra-server.service xpra-server.socket 2>/dev/null || true
+systemctl mask xpra-server.service xpra-server.socket
 
 systemctl daemon-reload
 systemctl enable max-box.service

@@ -81,6 +81,11 @@ Details: [docs/architecture.md](docs/architecture.md)
 Current allowlist: VK infrastructure subnets covering MAX backend, CDN,
 and push services. See [docs/network-traffic-report.md](docs/network-traffic-report.md).
 
+> **Note:** the current allowlist was built by observing traffic from a specific
+> MAX build. VK may change server IPs over time — if MAX stops connecting,
+> temporarily switch to `learn` mode, collect traffic, identify the new subnets,
+> and update `MAX_ALLOW_IPS` in `/etc/max-box/max-box.env`.
+
 **DNS in enforce mode:** outbound default-deny blocks DNS too, creating a
 chicken-and-egg problem. The solution (in `start-max-box.sh`): on startup,
 the service waits for `systemd-resolved` to learn the upstream DNS servers,

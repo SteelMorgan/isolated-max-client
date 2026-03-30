@@ -236,6 +236,8 @@ main() {
 
     # Ensure keyring directory exists; unlock with empty password on every start.
     # On first run this creates a new keyring; on subsequent runs it unlocks the existing one.
+    install -d -m 0700 -o "$MAX_USER" -g "$MAX_USER" "${MAX_HOME}/.local"
+    install -d -m 0700 -o "$MAX_USER" -g "$MAX_USER" "${MAX_HOME}/.local/share"
     install -d -m 0700 -o "$MAX_USER" -g "$MAX_USER" "${MAX_HOME}/.local/share/keyrings"
 
     # Wrapper script: start gnome-keyring-daemon with --replace to take over
@@ -263,6 +265,8 @@ WREOF
         XDG_DATA_HOME="$MAX_HOME/.local/share" \
         XDG_RUNTIME_DIR="$xdg_runtime" \
         LD_LIBRARY_PATH="$max_lib_dir" \
+        LIBGL_ALWAYS_SOFTWARE=1 \
+        QT_OPENGL=software \
         LANG="$LANG" \
         LC_ALL="$LC_ALL" \
         TZ="$TZ" \
