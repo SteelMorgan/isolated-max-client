@@ -24,7 +24,7 @@ ALLOW_UDP_443="${ALLOW_UDP_443:-0}"
 MAX_LOG_DIR="${MAX_LOG_DIR:-/var/log/max-box}"
 LANG="${LANG:-C.UTF-8}"
 LC_ALL="${LC_ALL:-C.UTF-8}"
-TZ="${TZ:-UTC}"
+TZ="${TZ:-Europe/Moscow}"
 HTTP_PROXY="${HTTP_PROXY:-}"
 HTTPS_PROXY="${HTTPS_PROXY:-}"
 NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
@@ -293,6 +293,7 @@ WREOF
             --clipboard=yes \
             --clipboard-direction=to-client \
             --mdns=no \
+            --start="setxkbmap -layout ru,us -option grp:alt_shift_toggle" \
             --start="${XPRA_START_DESKTOP}" \
             --start-child="${max_wrapper}"
 }

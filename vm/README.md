@@ -32,7 +32,7 @@ Then applies `max-box.env` config and enables `max-box.service`.
 
 - Ubuntu Server 24.04 (from seed image)
 - 2 vCPU, 4 GB RAM, 24+ GB disk
-- Hostname: `max-box`, timezone: UTC, locale: C.UTF-8
+- Hostname: `max-box`, timezone: Europe/Moscow, locale: C.UTF-8
 
 ## Configuration
 

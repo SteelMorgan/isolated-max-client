@@ -67,6 +67,7 @@ apt-get install -y --no-install-recommends \
     openssh-server \
     pulseaudio \
     python3-lz4 \
+    x11-xkb-utils \
     xclip \
     tzdata \
     xauth \
@@ -170,30 +171,37 @@ loginctl enable-linger seed
 systemctl disable --now xpra-server.service xpra-server.socket 2>/dev/null || true
 systemctl mask xpra-server.service xpra-server.socket
 
-# Patch xpra keyboard helper: always include Latin (us) layout alongside the
-# client's layout so that Ctrl+C / Ctrl+V shortcuts work regardless of the
-# active input language on the Windows host.
-# The client layout stays first (primary for typing), us is appended as
-# secondary so Qt can resolve Latin keysyms for shortcuts.
-# grp:alt_shift_toggle lets the user switch layouts inside the VM.
+# Patch xpra keyboard helper: make safe_setxkbmap() a no-op.
+# Without this patch, every Alt+Shift on the Windows host triggers a full
+# XKB reconfiguration cycle: 500ms client debounce + layout-changed packet +
+# 100ms server timer + setxkbmap subprocess = ~600ms+ delay per switch.
+# Instead, we set the layout once at xpra session start (--start setxkbmap
+# in start-max-box.sh) and let XKB handle Alt+Shift group switching natively.
 XKBHELPER='/usr/lib/python3/dist-packages/xpra/x11/xkbhelper.py'
-if grep -q 'def safe_setxkbmap' "$XKBHELPER" && ! grep -q 'Ensure Latin layout' "$XKBHELPER"; then
-    python3 -c "
-p = '$XKBHELPER'
-old = 'def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):\n    # (we execute the options separately in case that fails..)'
-new = '''def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):
-    # Ensure Latin layout is available for keyboard shortcuts (Ctrl+C etc)
-    if layout and \"us\" not in layout.split(\",\"):
-        layout = layout + \",us\"
-        variant = (variant + \",\") if variant else \",\"
-        if \"grp:\" not in (options or \"\"):
-            options = (options + \",grp:alt_shift_toggle\") if options else \"grp:alt_shift_toggle\"
-    # (we execute the options separately in case that fails..)'''
+if grep -q 'def safe_setxkbmap' "$XKBHELPER" && ! grep -q 'Static layout' "$XKBHELPER"; then
+    python3 - "$XKBHELPER" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
 t = open(p).read()
-assert old in t, 'xkbhelper patch target not found'
-open(p,'w').write(t.replace(old, new))
-"
-    echo "Patched xpra xkbhelper for Latin shortcut support."
+new_body = (
+    'def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):\n'
+    '    # Static layout: set once at session start, skip per-switch reconfiguration.\n'
+    '    return\n'
+    '    # (we execute the options separately in case that fails..)'
+)
+t, n = re.subn(
+    r'def safe_setxkbmap\(rules: str, model: str, layout: str, variant: str, options: str\):'
+    r'.*?'
+    r'# \(we execute the options separately in case that fails\.\.\)',
+    new_body,
+    t,
+    count=1,
+    flags=re.DOTALL,
+)
+assert n == 1, 'xkbhelper patch target not found'
+open(p, 'w').write(t)
+PYEOF
+    echo "Patched xpra xkbhelper: suppressed per-switch XKB reconfiguration."
 fi
 
 # Mask systemd user PulseAudio — xpra manages its own PA instance for audio forwarding.

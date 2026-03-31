@@ -126,7 +126,7 @@ Guest VM:
 - no audio, microphone, webcam, USB, printer, or GPU passthrough unless explicitly enabled later
 - fixed hostname `max-box`
 - fixed locale `C.UTF-8`
-- fixed timezone `UTC`
+- fixed timezone `Europe/Moscow`
 
 Inside guest:
 
