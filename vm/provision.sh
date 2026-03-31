@@ -173,16 +173,21 @@ systemctl mask xpra-server.service xpra-server.socket
 # Patch xpra keyboard helper: always include Latin (us) layout alongside the
 # client's layout so that Ctrl+C / Ctrl+V shortcuts work regardless of the
 # active input language on the Windows host.
+# The client layout stays first (primary for typing), us is appended as
+# secondary so Qt can resolve Latin keysyms for shortcuts.
+# grp:alt_shift_toggle lets the user switch layouts inside the VM.
 XKBHELPER='/usr/lib/python3/dist-packages/xpra/x11/xkbhelper.py'
 if grep -q 'def safe_setxkbmap' "$XKBHELPER" && ! grep -q 'Ensure Latin layout' "$XKBHELPER"; then
     python3 -c "
 p = '$XKBHELPER'
 old = 'def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):\n    # (we execute the options separately in case that fails..)'
 new = '''def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):
-    # Ensure Latin layout is always present for keyboard shortcuts (Ctrl+C etc)
+    # Ensure Latin layout is available for keyboard shortcuts (Ctrl+C etc)
     if layout and \"us\" not in layout.split(\",\"):
-        layout = \"us,\" + layout
-        variant = \",\" + variant if variant else \",\"
+        layout = layout + \",us\"
+        variant = (variant + \",\") if variant else \",\"
+        if \"grp:\" not in (options or \"\"):
+            options = (options + \",grp:alt_shift_toggle\") if options else \"grp:alt_shift_toggle\"
     # (we execute the options separately in case that fails..)'''
 t = open(p).read()
 assert old in t, 'xkbhelper patch target not found'
