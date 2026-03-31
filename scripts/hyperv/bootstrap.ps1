@@ -112,7 +112,7 @@ function New-MaxShortcut([string]$ProjectRoot, [string]$ConnectionFilePath) {
     $xpraGui = Join-Path $xpraDir 'xpra.exe'
     $target = if (Test-Path $xpraGui) { $xpraGui } else { $xpra }
     $pwdFile = [System.IO.Path]::GetFullPath($conn.xpra_password_file)
-    $args = "attach tcp://$($conn.vm_ip):$($conn.xpra_port)/ --password-file=`"$pwdFile`""
+    $args = "attach tcp://$($conn.vm_ip):$($conn.xpra_port)/ --password-file=`"$pwdFile`" --clipboard=yes --clipboard-direction=to-client"
 
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)

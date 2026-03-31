@@ -70,9 +70,9 @@ apt-get install -y --no-install-recommends \
     xclip \
     tzdata \
     xauth \
-    xpra=6.4.3-r0-1 \
-    xpra-audio=6.4.3-r0-1 \
-    xpra-x11=6.4.3-r0-1 \
+    xpra=6.3.2-r0-1 \
+    xpra-audio=6.3.2-r0-1 \
+    xpra-x11=6.3.2-r0-1 \
     max
 
 # MAX bundles its own libsecret which can't talk to gnome-keyring via D-Bus.
@@ -161,9 +161,35 @@ fi
 systemctl enable ssh
 systemctl restart ssh
 
+# Enable linger for seed user — keeps /run/user/1000/ alive permanently.
+# Without this, logind destroys the runtime dir when SSH sessions end,
+# which kills xpra's PulseAudio socket and session directory.
+loginctl enable-linger seed
+
 # Disable xpra's built-in server/proxy — it grabs port 14500 before max-box.service
 systemctl disable --now xpra-server.service xpra-server.socket 2>/dev/null || true
 systemctl mask xpra-server.service xpra-server.socket
+
+# Patch xpra keyboard helper: always include Latin (us) layout alongside the
+# client's layout so that Ctrl+C / Ctrl+V shortcuts work regardless of the
+# active input language on the Windows host.
+XKBHELPER='/usr/lib/python3/dist-packages/xpra/x11/xkbhelper.py'
+if grep -q 'def safe_setxkbmap' "$XKBHELPER" && ! grep -q 'Ensure Latin layout' "$XKBHELPER"; then
+    python3 -c "
+p = '$XKBHELPER'
+old = 'def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):\n    # (we execute the options separately in case that fails..)'
+new = '''def safe_setxkbmap(rules: str, model: str, layout: str, variant: str, options: str):
+    # Ensure Latin layout is always present for keyboard shortcuts (Ctrl+C etc)
+    if layout and \"us\" not in layout.split(\",\"):
+        layout = \"us,\" + layout
+        variant = \",\" + variant if variant else \",\"
+    # (we execute the options separately in case that fails..)'''
+t = open(p).read()
+assert old in t, 'xkbhelper patch target not found'
+open(p,'w').write(t.replace(old, new))
+"
+    echo "Patched xpra xkbhelper for Latin shortcut support."
+fi
 
 # Mask systemd user PulseAudio — xpra manages its own PA instance for audio forwarding.
 # The system PA conflicts (steals the socket) and breaks xpra's audio pipeline.
