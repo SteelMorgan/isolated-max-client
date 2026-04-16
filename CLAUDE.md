@@ -26,7 +26,7 @@ The seed repo must be cloned next to this project (or set `SEED_REPO_PATH`).
 ### Layer 1: Seed Image (Golden Disk)
 
 Built by the **seed repo** (`ubuntu-server-ssh-seed/build-base-image.bat`).
-Consumer's `build-base-image.bat` delegates to the seed's script with `-AdminUser max`.
+Consumer's `build-base-image.bat` delegates to the seed's script (admin user defaults to `seed`).
 
 A universal, reusable Ubuntu 24.04 base image. Contains ONLY the OS and
 first-boot mechanism. No application software, no secrets, no machine-specific config.

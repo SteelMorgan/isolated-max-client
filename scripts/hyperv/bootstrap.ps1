@@ -12,7 +12,9 @@ param(
     [string]$StateDir = '.\state',
     [string]$SecretsDir = '.\secrets',
     [string]$BaseImagePath = '',
-    [int]$MemoryStartupGB = 4,
+    [int]$MemoryStartupGB = 2,
+    [int]$MemoryMinimumGB = 1,
+    [int]$MemoryMaximumGB = 3,
     [int]$ProcessorCount = 2,
     [ValidateSet('learn', 'enforce')]
     [string]$NetworkMode = 'enforce',
@@ -102,7 +104,6 @@ function New-MaxShortcut([string]$ProjectRoot, [string]$ConnectionFilePath) {
     $desktop = [Environment]::GetFolderPath('Desktop')
     $shortcutPath = Join-Path $desktop 'MAX Messenger.lnk'
 
-    $conn = Get-Content $ConnectionFilePath -Raw | ConvertFrom-Json
     $xpra = Get-XpraPath
     if (-not $xpra) {
         throw 'Xpra client not found. Cannot create shortcut.'
@@ -110,14 +111,18 @@ function New-MaxShortcut([string]$ProjectRoot, [string]$ConnectionFilePath) {
 
     $xpraDir = Split-Path $xpra
     $xpraGui = Join-Path $xpraDir 'xpra.exe'
-    $target = if (Test-Path $xpraGui) { $xpraGui } else { $xpra }
-    $pwdFile = [System.IO.Path]::GetFullPath($conn.xpra_password_file)
-    $args = "attach tcp://$($conn.vm_ip):$($conn.xpra_port)/ --password-file=`"$pwdFile`" --clipboard=yes --clipboard-direction=to-client"
+    $xpraTarget = if (Test-Path $xpraGui) { $xpraGui } else { $xpra }
+
+    # VBS launcher waits for xpra TCP port before attach — avoids both the
+    # fail-on-fresh-boot race and the PowerShell console flash on Win11.
+    $launcher = Join-Path $PSScriptRoot 'launch-max.vbs'
+    $args = ('"{0}" "{1}" "{2}"' -f $launcher, $ConnectionFilePath, $xpraTarget)
 
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = $target
+    $shortcut.TargetPath = 'wscript.exe'
     $shortcut.Arguments = $args
+    $shortcut.IconLocation = $xpraTarget
     $shortcut.WorkingDirectory = $ProjectRoot
     $shortcut.Description = 'Open MAX through the isolated VM'
     $shortcut.Save()
@@ -340,6 +345,18 @@ try {
     Write-Utf8NoBom $GuestEnvPath $GuestEnvText
     Copy-ToGuest $GuestEnvPath $VmIp $AdminUser $SshKeyPath '~/max-bootstrap/max-box.env'
     Invoke-Ssh $VmIp $AdminUser $SshKeyPath "sudo install -m 0600 ~/max-bootstrap/max-box.env /etc/max-box/max-box.env && sudo systemctl enable --now max-box.service && sudo systemctl is-active max-box.service"
+
+    Write-Step 'Enabling dynamic memory'
+    # Seed configures static memory; switch to dynamic (startup/min/max) for lower host footprint.
+    # Requires VM off — stop, reconfigure, start. MAX auto-launches via max-box.service.
+    Stop-VM -Name $VmName -Force | Out-Null
+    Set-VMMemory -VMName $VmName `
+        -DynamicMemoryEnabled $true `
+        -StartupBytes  ([Int64]$MemoryStartupGB * 1GB) `
+        -MinimumBytes  ([Int64]$MemoryMinimumGB * 1GB) `
+        -MaximumBytes  ([Int64]$MemoryMaximumGB * 1GB) | Out-Null
+    Start-VM -Name $VmName | Out-Null
+    Wait-ForSsh $VmIp $AdminUser $SshKeyPath 180
 
     Write-Step 'Installing Windows Xpra client'
     $xpraPath = Ensure-XpraClient -AutoInstall:$AutoInstallDependencies
